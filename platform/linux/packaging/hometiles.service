@@ -1,0 +1,21 @@
+[Unit]
+Description=HomeTiles Smart Home Touch Panel (LVGL / DRM / evdev)
+After=network-online.target systemd-udev-settle.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hometiles
+Group=hometiles
+SupplementaryGroups=video render input
+ExecStart=/usr/local/bin/hometiles-linux --config=/etc/hometiles/linux.conf --data-dir=/var/lib/hometiles
+Restart=always
+RestartSec=2
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/etc/hometiles /var/lib/hometiles
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

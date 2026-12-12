@@ -1,3 +1,14 @@
+> [!NOTE]
+> ### Fork Info — HomeTiles for Raspberry Pi Zero (`HomeTiles-RP-Zero`)
+>
+> **What this fork is:** This is an experimental Linux / Raspberry Pi Zero port of [GalusPeres/HomeTiles](https://github.com/GalusPeres/HomeTiles) (based on `v0.9.10`, developed on branch `develop_rpz`). The goal is to reuse as much of the upstream HomeTiles C++ / LVGL codebase as possible while running natively on **Raspberry Pi Zero 1/W** and **Raspberry Pi Zero 2 W** with a **Full-HD HDMI display** (`LVGL 9.6.0` over `DRM/KMS` / `vc4-kms-v3d`, `fbdev` fallback, optional `SDL2` desktop preview) and **USB/HID touchscreens** via Linux `evdev`. A smart default automatically selects **Option A** (`1280×720` hardware-scaled to `1920×1080`) on single-core Pi Zero 1 boards and **Option B** (native `1920×1080`) on quad-core Pi Zero 2 W boards, while remaining manually switchable via config, CLI, or Web Admin. Upstream ESP32 firmware code remains untouched.
+>
+> **How this port was created & tools used:** The Linux shim layer (`Arduino.h`, `FS`/`LittleFS`, `Preferences`/NVS, POSIX `NetworkClient`, RFC 7748 `X25519`), the `linux_rpz` device profile, display/evdev drivers, `BridgeWorker`, Linux Web Admin server, `systemd`/`udev` packaging, and `.deb` builder were planned and implemented iteratively with **Antigravity (AI coding assistant by Google DeepMind)** on **Fedora Linux**, using **CMake**, **Ninja**, **GCC/G++**, **LVGL 9.6.0**, **ArduinoJson 7.4.3**, **libdrm**, **SDL2**, and **CTest** for host unit and headless smoke tests.
+>
+> See [`platform/linux/README.md`](platform/linux/README.md) for build, SDL2 preview, Raspberry Pi installation, and `.deb` packaging instructions, and [`docs-dev/agent-architecture-reference.md`](docs-dev/agent-architecture-reference.md) for the codebase overview.
+
+---
+
 <div align="center">
 
 <picture>

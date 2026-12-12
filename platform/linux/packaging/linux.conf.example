@@ -1,0 +1,28 @@
+# HomeTiles Linux runtime configuration (/etc/hometiles/linux.conf)
+#
+# Render resolution mode:
+#   auto  - Smart default: 720p hardware-scaled on Pi Zero 1 (1 core),
+#           native 1080p on Pi Zero 2 W (4 cores)
+#   1080p - Option B: native 1920x1080 (7x4 head-bar / 8x5 classic grid)
+#   720p  - Option A: logical 1280x720 scaled to 1920x1080 HDMI via vc4-kms-v3d
+resolution=auto
+
+# Display backend: auto | drm | fbdev | sdl
+backend=drm
+drm_device=/dev/dri/card0
+fb_device=/dev/fb0
+
+# HID touchscreen evdev device (empty = auto-discover under /dev/input/event*)
+touch_device=
+
+# Persistent storage directory (tiles, NVS settings, icon packs)
+data_dir=/var/lib/hometiles
+
+# Display and touch rotation: 0 | 90 | 180 | 270
+rotation=0
+touch_swap_xy=0
+touch_invert_x=0
+touch_invert_y=0
+
+# Web Admin HTTP port (80 works unprivileged via systemd CAP_NET_BIND_SERVICE)
+http_port=80

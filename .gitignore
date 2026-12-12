@@ -44,3 +44,13 @@ docs/videos/IMG_4807.MOV
 
 # Local SD card content, including animations
 sd-card/
+
+# Linux / CMake / Debian packaging artifacts
+*.deb
+*.o
+*.a
+*.tmp
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+hometiles-linux

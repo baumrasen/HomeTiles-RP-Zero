@@ -78,6 +78,8 @@ struct Size {
 // 480 x 800 (JC4880) 3 x 5.5.
 constexpr Size bar_grid(uint16_t width, uint16_t height) {
   if (width == height) return {3, 3, false};
+  if (width == 1920 && height == 1080) return {7, 4, false};
+  if (width == 1080 && height == 1920) return {4, 7, false};
   if (width == 1280 && height == 800) return {6, 4, false};
   if (width == 800 && height == 1280) return {4, 6, true};
   if ((width == 1280 && height == 720) || (width == 1024 && height == 600)) return {5, 3, false};
@@ -247,6 +249,33 @@ inline Layout apply(uint8_t stored) {
   g_shown = layout_grid(layout);
   return layout;
 }
+#if defined(DEVICE_LINUX_RPZ)
+// Apply a runtime screen resolution (Option B 1920x1080 vs Option A 1280x720)
+// without changing the persisted profile grid capacity.
+inline Layout apply_for_screen(uint8_t stored, uint16_t width, uint16_t height) {
+  const Layout layout = switchable(from_index(stored)) ? from_index(stored) : Layout::kClassic;
+  if (layout == Layout::kClassic) {
+    const uint8_t cols = (width <= 1280) ? 6 : Device::kGridCols;
+    const uint8_t rows = (height <= 720) ? 4 : Device::kGridRows;
+    const int gap = Device::kGridGap;
+    const int pad = Device::kGridPad;
+    const int cell_w = (static_cast<int>(width) - 2 * pad - (cols - 1) * gap) / cols;
+    const int cell_h = (static_cast<int>(height) - 2 * pad - (rows - 1) * gap) / rows;
+    const int extra_x = static_cast<int>(width) - (cols * cell_w + (cols - 1) * gap + 2 * pad);
+    const int extra_y = static_cast<int>(height) - (rows * cell_h + (rows - 1) * gap + 2 * pad);
+    g_shown = {cols, rows, cell_w, cell_h,
+               pad + extra_x / 2, pad + extra_x - extra_x / 2,
+               pad + extra_y / 2, pad + extra_y - extra_y / 2,
+               false, false, height > width, width, height, Layout::kClassic};
+    return layout;
+  }
+  const uint16_t wide = width > height ? width : height;
+  const uint16_t narrow = width > height ? height : width;
+  g_shown = (layout == Layout::kPortrait) ? bar_grid_layout(narrow, wide, Layout::kPortrait)
+                                          : bar_grid_layout(wide, narrow, Layout::kBar);
+  return layout;
+}
+#endif
 
 // True when a place lies wholly inside a grid.
 inline bool inside(const Shown& grid, float col, float row, float span_w, float span_h) {

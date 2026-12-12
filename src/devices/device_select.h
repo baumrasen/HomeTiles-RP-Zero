@@ -64,7 +64,8 @@
      defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) + \
      defined(DEVICE_ELECROW_CROWPANEL_10_1) + \
      defined(DEVICE_BTT_PANDA_TOUCH) + \
-     defined(DEVICE_PANLEE_ZX3D95CE01S)) > 1
+     defined(DEVICE_PANLEE_ZX3D95CE01S) + \
+     defined(DEVICE_LINUX_RPZ)) > 1
 #error "Select only one device target."
 #endif
 
@@ -92,6 +93,7 @@
     !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
     !defined(DEVICE_BTT_PANDA_TOUCH) && \
     !defined(DEVICE_PANLEE_ZX3D95CE01S) && \
+    !defined(DEVICE_LINUX_RPZ) && \
     defined(HOMETILES_CI_TARGET)
 #error "HOMETILES_CI_TARGET requires one DEVICE_* build flag."
 #endif
@@ -120,6 +122,7 @@
     !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
     !defined(DEVICE_BTT_PANDA_TOUCH) && \
     !defined(DEVICE_PANLEE_ZX3D95CE01S) && \
+    !defined(DEVICE_LINUX_RPZ) && \
     !defined(HOMETILES_CI_TARGET)
 #define DEVICE_WAVESHARE_4B
 #endif

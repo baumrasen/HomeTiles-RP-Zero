@@ -71,6 +71,9 @@ namespace DeviceImpl = DeviceLayoutTest1024x600;
 #elif defined(DEVICE_LAYOUT_TEST_480X480)
 #include "src/devices/layout_test_480x480/device_layout_test_480x480.h"
 namespace DeviceImpl = DeviceLayoutTest480x480;
+#elif defined(DEVICE_LINUX_RPZ)
+#include "src/devices/linux_rpz/device_linux_rpz.h"
+namespace DeviceImpl = DeviceLinuxRPZ;
 #elif defined(DEVICE_WAVESHARE_4B)
 #include "src/devices/waveshare_4b/device_waveshare_4b.h"
 namespace DeviceImpl = DeviceWaveshare4B;
