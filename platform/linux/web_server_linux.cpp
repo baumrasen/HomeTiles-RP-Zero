@@ -80,8 +80,9 @@ LinuxWebAdminServer::~LinuxWebAdminServer() {
 bool LinuxWebAdminServer::start(uint16_t port, RuntimeConfig* cfg,
                                 const DisplayBackend* display,
                                 const EvdevTouchInput* touch,
-                                const BridgeWorker* bridge,
-                                WebAdminCallbacks callbacks) {
+                                BridgeWorker* bridge,
+                                WebAdminCallbacks callbacks,
+                                LinkPairingManager* pairing) {
   stop();
   if (port == 0) return false;
 
@@ -89,6 +90,7 @@ bool LinuxWebAdminServer::start(uint16_t port, RuntimeConfig* cfg,
   display_ = display;
   touch_ = touch;
   bridge_ = bridge;
+  pairing_ = pairing;
   callbacks_ = std::move(callbacks);
 
   listen_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -172,8 +174,12 @@ void LinuxWebAdminServer::handleClient(int client_fd) {
     if (header_end == std::string::npos) {
       header_end = req.find("\r\n\r\n");
       if (header_end != std::string::npos) {
-        const std::string headers = req.substr(0, header_end);
-        const size_t cl_pos = headers.find("Content-Length:");
+        std::string headers = req.substr(0, header_end);
+        std::string headers_lower = headers;
+        for (char& ch : headers_lower) {
+          ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        const size_t cl_pos = headers_lower.find("content-length:");
         if (cl_pos != std::string::npos) {
           content_length = static_cast<size_t>(std::strtoul(headers.c_str() + cl_pos + 15, nullptr, 10));
         }
@@ -234,12 +240,17 @@ std::string LinuxWebAdminServer::buildResponse(const std::string& method,
   }
 
   if (method == "GET" && path == "/api/link") {
+    const DeviceConfig dcfg = configManager.getConfig();
     JsonDocument doc;
-    doc["id"] = bridge_ ? bridge_->deviceId() : BridgeWorker::computeLinuxDeviceId();
+    doc["device_id"] = bridge_ ? bridge_->deviceId() : BridgeWorker::computeLinuxDeviceId();
+    doc["name"] = Device::displayName();
+    doc["model"] = Device::profile().key;
     doc["device"] = Device::profile().key;
-    doc["version"] = FW_VERSION;
-    doc["link"] = bridge_ ? bridge_->isLinkMode() : false;
-    doc["pair"] = false;
+    doc["firmware"] = FW_VERSION;
+    doc["base_topic"] = dcfg.mqtt_base_topic[0] ? dcfg.mqtt_base_topic : "tab5_lvgl";
+    doc["ha_prefix"] = dcfg.ha_prefix[0] ? dcfg.ha_prefix : "ha/statestream";
+    doc["link"] = 1;
+    doc["pair"] = pairing_ ? pairing_->isWindowOpen() : false;
     std::string out;
     serializeJson(doc, out);
     return httpReply(200, "OK", "application/json", out);
@@ -249,10 +260,16 @@ std::string LinuxWebAdminServer::buildResponse(const std::string& method,
     const auto form = parseFormBody(body);
     std::string host;
     uint16_t port = 8140;
+    std::string base = "tab5_lvgl";
+    std::string ha_prefix = "ha/statestream";
     if (auto it = form.find("host"); it != form.end()) host = it->second;
     if (auto it = form.find("port"); it != form.end()) {
       const int p = std::atoi(it->second.c_str());
       if (p > 0 && p <= 65535) port = static_cast<uint16_t>(p);
+    }
+    if (auto it = form.find("base"); it != form.end() && !it->second.empty()) base = it->second;
+    if (auto it = form.find("ha_prefix"); it != form.end() && !it->second.empty()) {
+      ha_prefix = it->second;
     }
     if (host.empty()) {
       JsonDocument in;
@@ -262,7 +279,23 @@ std::string LinuxWebAdminServer::buildResponse(const std::string& method,
           const int p = in["port"].as<int>();
           if (p > 0 && p <= 65535) port = static_cast<uint16_t>(p);
         }
+        if (in["base"].is<const char*>()) base = in["base"].as<const char*>();
+        if (in["ha_prefix"].is<const char*>()) ha_prefix = in["ha_prefix"].as<const char*>();
       }
+    }
+    if (pairing_) {
+      std::string err;
+      if (!pairing_->acceptLinkSetup(host, port, base, ha_prefix, err)) {
+        const int code = (err.find("Pair") != std::string::npos) ? 403 : 400;
+        JsonDocument resp;
+        resp["ok"] = false;
+        resp["error"] = err;
+        std::string out;
+        serializeJson(resp, out);
+        return httpReply(code, code == 403 ? "Forbidden" : "Bad Request", "application/json", out);
+      }
+      if (callbacks_.on_mqtt_reconfigure) callbacks_.on_mqtt_reconfigure();
+      return httpReply(200, "OK", "application/json", "{\"ok\":true}");
     }
     if (!link_config::validHost(host.c_str())) {
       return httpReply(400, "Bad Request", "application/json",
@@ -276,6 +309,42 @@ std::string LinuxWebAdminServer::buildResponse(const std::string& method,
     if (ok && callbacks_.on_mqtt_reconfigure) callbacks_.on_mqtt_reconfigure();
     return httpReply(ok ? 200 : 500, ok ? "OK" : "Internal Server Error", "application/json",
                      std::string("{\"ok\":") + (ok ? "true" : "false") + "}");
+  }
+
+  if (method == "GET" && path == "/api/pair/status") {
+    JsonDocument doc;
+    doc["paired"] = pairing_ ? pairing_->hasKey() : false;
+    doc["window_open"] = pairing_ ? pairing_->isWindowOpen() : false;
+    doc["phase"] = pairing_ ? pairing_->phaseName() : "idle";
+    doc["number"] = pairing_ ? pairing_->pairingNumber() : "";
+    doc["error"] = pairing_ ? pairing_->lastError() : "";
+    doc["connected"] = bridge_ ? bridge_->isConnected() : false;
+    doc["link_mode"] = bridge_ ? bridge_->isLinkMode() : false;
+    std::string out;
+    serializeJson(doc, out);
+    return httpReply(200, "OK", "application/json", out);
+  }
+
+  if (method == "POST" && path == "/api/pair/start") {
+    if (!pairing_) {
+      return httpReply(503, "Service Unavailable", "application/json", "{\"ok\":false}");
+    }
+    pairing_->openWindow();
+    return httpReply(200, "OK", "application/json", "{\"ok\":true,\"phase\":\"discoverable\"}");
+  }
+
+  if (method == "POST" && path == "/api/pair/confirm") {
+    if (!pairing_ || !bridge_) {
+      return httpReply(503, "Service Unavailable", "application/json", "{\"ok\":false}");
+    }
+    const bool ok = pairing_->confirm(*bridge_);
+    return httpReply(ok ? 200 : 409, ok ? "OK" : "Conflict", "application/json",
+                     std::string("{\"ok\":") + (ok ? "true" : "false") + "}");
+  }
+
+  if (method == "POST" && path == "/api/pair/cancel") {
+    if (pairing_) pairing_->cancel();
+    return httpReply(200, "OK", "application/json", "{\"ok\":true}");
   }
 
   if (method == "POST" && path == "/restart") {
@@ -312,6 +381,63 @@ std::string LinuxWebAdminServer::buildResponse(const std::string& method,
     return httpReply(200, "OK", "application/json", out);
   }
 
+  if (method == "POST" && path == "/api/tiles/apply") {
+    JsonDocument in;
+    if (deserializeJson(in, body) != DeserializationError::Ok || !in["tiles"].is<JsonArray>()) {
+      return httpReply(400, "Bad Request", "application/json",
+                       "{\"ok\":false,\"error\":\"invalid_json\"}");
+    }
+    uint16_t folder_id = in["folder"] | 0;
+    const std::string folder_name = in["name"] | "";
+    const std::string folder_icon = in["folder_icon"] | "folder";
+    if (folder_id > 0) {
+      if (tileConfig.getFolder(folder_id)) {
+        if (!folder_name.empty()) {
+          tileConfig.updateFolder(folder_id, String(folder_name.c_str()),
+                                  String(folder_icon.c_str()));
+        }
+      } else {
+        uint16_t created_id = 0;
+        const String nm = folder_name.empty() ? (String("Seite ") + String(folder_id))
+                                              : String(folder_name.c_str());
+        if (tileConfig.createFolder(0, nm, String(folder_icon.c_str()), created_id)) {
+          folder_id = created_id;
+        }
+      }
+    }
+    TileGridConfig grid{};
+    for (size_t i = 0; i < TILES_PER_GRID; ++i) {
+      grid.tiles[i].type = TILE_EMPTY;
+    }
+    size_t idx = 0;
+    for (JsonObject obj : in["tiles"].as<JsonArray>()) {
+      if (idx >= TILES_PER_GRID) break;
+      Tile& t = grid.tiles[idx++];
+      t.type = static_cast<TileType>(obj["type"] | static_cast<int>(TILE_EMPTY));
+      t.col = obj["col"] | 0;
+      t.row = obj["row"] | 0;
+      t.span_w = obj["span_w"] | 1.0f;
+      t.span_h = obj["span_h"] | 1.0f;
+      t.title = obj["title"] | "";
+      t.icon_name = obj["icon"] | "";
+      t.sensor_entity = obj["entity"] | "";
+      t.sensor_unit = obj["unit"] | "";
+      t.sensor_decimals = obj["decimals"] | 0xFF;
+      t.sensor_display_mode = obj["display_mode"] | 0;
+      t.sensor_gauge_min = obj["gauge_min"] | 0;
+      t.sensor_gauge_max = obj["gauge_max"] | 100;
+      t.bg_color = obj["bg_color"] | 0;
+      t.icon_colors = obj["icon_colors"] | "";
+      t.flow_entities = obj["flow_entities"] | "";
+      t.weather_temperature_sensor = obj["weather_temp_sensor"] | "";
+      t.weather_humidity_sensor = obj["weather_hum_sensor"] | "";
+    }
+    tileConfig.saveFolderGrid(folder_id, grid);
+    if (callbacks_.on_grid_change) callbacks_.on_grid_change();
+    return httpReply(200, "OK", "application/json",
+                     std::string("{\"ok\":true,\"folder\":") + std::to_string(folder_id) + "}");
+  }
+
   if (method == "POST" && path == "/api/display/resolution" && cfg_) {
     const auto form = parseFormBody(body);
     auto it = form.find("resolution");
@@ -325,6 +451,23 @@ std::string LinuxWebAdminServer::buildResponse(const std::string& method,
     return httpReply(ok ? 200 : 500, ok ? "OK" : "Internal Server Error", "application/json",
                      std::string("{\"ok\":") + (ok ? "true" : "false") +
                          ",\"resolution\":\"" + renderModeName(mode) + "\"}");
+  }
+
+  if (method == "POST" && path == "/api/display/language") {
+    const auto form = parseFormBody(body);
+    auto it = form.find("language");
+    if (it == form.end() || it->second.empty() || it->second.size() >= CONFIG_LANG_MAX) {
+      return httpReply(400, "Bad Request", "application/json",
+                       "{\"ok\":false,\"error\":\"invalid_language\"}");
+    }
+    DeviceConfig dcfg = configManager.getConfig();
+    std::snprintf(dcfg.language, sizeof(dcfg.language), "%s", it->second.c_str());
+    dcfg.configured = true;
+    const bool ok = configManager.save(dcfg);
+    if (ok && callbacks_.on_grid_change) callbacks_.on_grid_change();
+    return httpReply(ok ? 200 : 500, ok ? "OK" : "Internal Server Error", "application/json",
+                     std::string("{\"ok\":") + (ok ? "true" : "false") +
+                         ",\"language\":\"" + it->second + "\"}");
   }
 
   if (method == "POST" && path == "/api/display/theme") {

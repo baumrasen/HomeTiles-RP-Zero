@@ -11,6 +11,8 @@
 
 namespace hometiles_linux {
 
+class LinkPairingManager;
+
 struct InboundBridgeMessage {
   std::string topic;
   std::string payload;
@@ -26,12 +28,14 @@ class BridgeWorker {
   BridgeWorker(const BridgeWorker&) = delete;
   BridgeWorker& operator=(const BridgeWorker&) = delete;
 
-  void start();
+  void start(LinkPairingManager* pairing = nullptr);
   void stop();
   void requestReconnect();
 
   bool isConnected() const { return connected_.load(); }
   bool isLinkMode() const { return link_mode_.load(); }
+  bool isPairMode() const { return pair_mode_.load(); }
+  uint32_t connectGeneration() const { return connect_gen_.load(); }
   std::string deviceId() const { return device_id_; }
   std::string statusText() const;
 
@@ -57,7 +61,10 @@ class BridgeWorker {
   std::atomic<bool> running_{false};
   std::atomic<bool> connected_{false};
   std::atomic<bool> link_mode_{false};
+  std::atomic<bool> pair_mode_{false};
   std::atomic<bool> reconnect_requested_{false};
+  std::atomic<uint32_t> connect_gen_{0};
+  LinkPairingManager* pairing_ = nullptr;
 
   mutable std::mutex out_mtx_;
   std::deque<OutboundItem> outbound_;

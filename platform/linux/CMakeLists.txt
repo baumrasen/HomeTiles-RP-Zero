@@ -118,6 +118,7 @@ file(GLOB HOMETILES_FONT_SOURCES "${HOMETILES_REPO_ROOT}/src/fonts/*.c")
 add_library(hometiles_linux_core STATIC
   runtime_config.cpp
   runtime_bridge.cpp
+  link_pairing.cpp
   bridge_worker.cpp
   web_server_linux.cpp
   drivers/display_backend.cpp
@@ -134,6 +135,7 @@ add_library(hometiles_linux_core STATIC
   "${HOMETILES_REPO_ROOT}/src/core/security/secure_random.cpp"
   "${HOMETILES_REPO_ROOT}/src/network/link/link_config.cpp"
   "${HOMETILES_REPO_ROOT}/src/network/link/bridge_link_client.cpp"
+  "${HOMETILES_REPO_ROOT}/src/network/bridge/ha_bridge_config.cpp"
   "${HOMETILES_REPO_ROOT}/src/network/vendor/pubsubclient/PubSubClient.cpp"
   "${HOMETILES_REPO_ROOT}/src/tiles/config/tile_config.cpp"
   "${HOMETILES_REPO_ROOT}/src/tiles/config/tile_layouts.cpp"
@@ -154,6 +156,11 @@ add_library(hometiles_linux_core STATIC
   "${HOMETILES_REPO_ROOT}/src/types/empty/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/navigate/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/sensor/look_view.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/sensor/renderer.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/weather/weather_icons.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/weather/renderer.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/power_flow/renderer.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/energy/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/startup/hometiles_logo.cpp"
   ${HOMETILES_FONT_SOURCES}
 )
@@ -171,6 +178,7 @@ target_compile_definitions(hometiles_linux_core PUBLIC
   HOMETILES_CI_TARGET=1
   DEVICE_LINUX_RPZ=1
   HOMETILES_LINUX=1
+  ARDUINOJSON_ENABLE_ARDUINO_STRING=1
 )
 target_link_libraries(hometiles_linux_core PUBLIC
   lvgl

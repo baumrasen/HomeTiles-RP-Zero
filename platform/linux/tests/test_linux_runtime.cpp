@@ -7,9 +7,19 @@
 #include <Network.h>
 
 #include "bridge_worker.h"
+#include "drivers/display_backend.h"
 #include "drivers/input_evdev.h"
+#include "runtime_bridge.h"
 #include "runtime_config.h"
 #include "web_server_linux.h"
+
+#include <lvgl.h>
+#include "src/network/bridge/ha_bridge_config.h"
+#include "src/types/energy/renderer.h"
+#include "src/types/power_flow/flow_updates.h"
+#include "src/types/power_flow/renderer.h"
+#include "src/types/sensor/renderer.h"
+#include "src/types/weather/renderer.h"
 
 #include "src/core/config/config_manager.h"
 #include "src/core/i18n/i18n.h"
@@ -221,6 +231,86 @@ void testCryptoAndWebAdmin() {
   std::filesystem::remove_all(tmp_dir, ec);
 }
 
+void testDashboardRenderersAndStateUpdates() {
+  lv_init();
+  RuntimeConfig cfg;
+  cfg.requested_mode = RenderMode::Native1080p;
+  cfg.effective_mode = RenderMode::Native1080p;
+  cfg.backend = DisplayBackendKind::Headless;
+  DisplayBackend display;
+  assert(display.init(cfg));
+  grid_layout::apply_for_screen(static_cast<uint8_t>(grid_layout::Layout::kBar), 1920, 1080);
+
+  TileGridConfig grid{};
+  // 0: Sensor tile
+  grid.tiles[0].type = TILE_SENSOR;
+  grid.tiles[0].col = 0;
+  grid.tiles[0].row = 0;
+  grid.tiles[0].span_w = 2;
+  grid.tiles[0].span_h = 1;
+  grid.tiles[0].title = "Warmwasser";
+  grid.tiles[0].sensor_entity = "sensor.eta_heizung_puffer_2_warmwasser";
+  grid.tiles[0].sensor_unit = "°C";
+  grid.tiles[0].sensor_decimals = 1;
+
+  // 1: Weather tile
+  grid.tiles[1].type = TILE_WEATHER;
+  grid.tiles[1].col = 2;
+  grid.tiles[1].row = 0;
+  grid.tiles[1].span_w = 3;
+  grid.tiles[1].span_h = 2;
+  grid.tiles[1].title = "Geisa";
+  grid.tiles[1].sensor_entity = "weather.wetter_geisa";
+
+  // 2: Power Flow tile
+  grid.tiles[2].type = TILE_POWER_FLOW;
+  grid.tiles[2].col = 0;
+  grid.tiles[2].row = 1;
+  grid.tiles[2].span_w = 2;
+  grid.tiles[2].span_h = 2;
+  grid.tiles[2].title = "Energiefluss";
+  grid.tiles[2].flow_entities =
+      "sensor.verbrauch_leistung\nsensor.3em_63_18_leistung\nsensor.3em_63_19_leistung";
+
+  // 3: Energy tile
+  grid.tiles[3].type = TILE_ENERGY;
+  grid.tiles[3].col = 5;
+  grid.tiles[3].row = 0;
+  grid.tiles[3].span_w = 2;
+  grid.tiles[3].span_h = 1;
+  grid.tiles[3].title = "Tagesverbrauch";
+  grid.tiles[3].sensor_entity = "sensor.verbrauch_tag";
+
+  std::vector<std::string> sensors;
+  std::vector<std::string> weathers;
+  collectGridEntities(grid, sensors, weathers);
+  assert(sensors.size() == 5);
+  assert(weathers.size() == 1);
+  assert(weathers[0] == "weather.wetter_geisa");
+
+  lv_obj_t* scr = lv_screen_active();
+  resetTileWidgetSlots(&grid);
+  assert(render_sensor_tile(scr, 0, 0, grid.tiles[0], 0, GridType::TAB0) != nullptr);
+  assert(render_weather_tile(scr, 2, 0, grid.tiles[1], 1, GridType::TAB0) != nullptr);
+  assert(render_power_flow_tile(scr, 0, 1, grid.tiles[2], 2, GridType::TAB0) != nullptr);
+  assert(render_energy_tile(scr, 5, 0, grid.tiles[3], 3, GridType::TAB0) != nullptr);
+
+  applySensorStateUpdate("sensor.eta_heizung_puffer_2_warmwasser", "67.94");
+  applySensorStateUpdate("sensor.verbrauch_leistung", "751");
+  applyWeatherStateUpdate(
+      "weather.wetter_geisa",
+      "{\"state\":\"rainy\",\"temperature\":3.8,\"units\":{\"temperature\":\"°C\"},"
+      "\"forecast\":[{\"datetime\":\"2026-12-13\",\"condition\":\"rainy\",\"temperature\":4,\"templow\":1}]}");
+  process_power_flow_updates();
+  lv_timer_handler();
+
+  assert(std::string(haBridgeConfig.findSensorInitialValue("sensor.eta_heizung_puffer_2_warmwasser").c_str()) ==
+         "67.94");
+
+  display.shutdown();
+  lv_deinit();
+}
+
 }  // namespace
 
 int main() {
@@ -229,6 +319,7 @@ int main() {
   testTouchMapping();
   testCoreSubsystemsPersistenceAndLayout();
   testCryptoAndWebAdmin();
-  std::printf("[Test] All Phase 4 Linux runtime, core, crypto & Web Admin tests passed\n");
+  testDashboardRenderersAndStateUpdates();
+  std::printf("[Test] All Linux runtime, core, crypto, Web Admin & dashboard renderer tests passed\n");
   return 0;
 }

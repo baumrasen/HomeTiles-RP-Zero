@@ -12,6 +12,7 @@
 #include "bridge_worker.h"
 #include "drivers/display_backend.h"
 #include "drivers/input_evdev.h"
+#include "link_pairing.h"
 #include "runtime_bridge.h"
 #include "runtime_config.h"
 #include "web_server_linux.h"
@@ -22,16 +23,23 @@
 #include "src/devices/device.h"
 #include "src/devices/linux_rpz/device_linux_rpz.h"
 #include "src/fonts/ui_fonts.h"
+#include "src/network/bridge/ha_bridge_config.h"
 #include "src/tiles/config/grid_layout.h"
 #include "src/tiles/config/new_panel_tiles.h"
 #include "src/tiles/config/tile_config.h"
 #include "src/tiles/icons/mdi_icon_store.h"
 #include "src/tiles/icons/mdi_icons.h"
+#include "src/tiles/runtime/tile_icon_disc.h"
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/types/clock/renderer.h"
 #include "src/types/empty/renderer.h"
+#include "src/types/energy/renderer.h"
 #include "src/types/navigate/renderer.h"
+#include "src/types/power_flow/flow_updates.h"
+#include "src/types/power_flow/renderer.h"
+#include "src/types/sensor/renderer.h"
 #include "src/types/text/renderer.h"
+#include "src/types/weather/renderer.h"
 #include "src/ui/shared/ui_theme.h"
 #include "src/ui/startup/hometiles_logo.h"
 
@@ -53,7 +61,7 @@ struct AppState {
   RuntimeConfig* cfg = nullptr;
   const DisplayBackend* display = nullptr;
   const EvdevTouchInput* touch = nullptr;
-  const BridgeWorker* bridge = nullptr;
+  BridgeWorker* bridge = nullptr;
   uint16_t web_port = 0;
 
   uint16_t active_folder = 0;
@@ -66,9 +74,77 @@ struct AppState {
   lv_obj_t* grid_container = nullptr;
   lv_obj_t* status_label = nullptr;
 
+  TileGridConfig active_grid{};
   std::vector<int32_t> col_dsc;
   std::vector<int32_t> row_dsc;
 };
+
+std::string haStatestreamPrefix() {
+  const DeviceConfig cfg = configManager.getConfig();
+  if (cfg.ha_prefix[0] != '\0') return std::string(cfg.ha_prefix);
+  return "ha/statestream";
+}
+
+std::string buildStatestreamTopic(const std::string& entity_id, const char* suffix) {
+  std::string topic = haStatestreamPrefix();
+  topic += "/";
+  for (char c : entity_id) {
+    topic += (c == '.') ? '/' : c;
+  }
+  topic += "/";
+  topic += (suffix && *suffix) ? suffix : "state";
+  return topic;
+}
+
+bool parseStatestreamTopic(const std::string& topic, std::string& out_entity, std::string& out_suffix) {
+  const std::string prefix = haStatestreamPrefix() + "/";
+  if (topic.rfind(prefix, 0) != 0) return false;
+  const std::string rest = topic.substr(prefix.size());
+  const size_t first_slash = rest.find('/');
+  if (first_slash == std::string::npos || first_slash == 0) return false;
+  const size_t second_slash = rest.find('/', first_slash + 1);
+  if (second_slash == std::string::npos || second_slash <= first_slash + 1) return false;
+  out_entity = rest.substr(0, first_slash) + "." +
+               rest.substr(first_slash + 1, second_slash - first_slash - 1);
+  out_suffix = rest.substr(second_slash + 1);
+  return !out_suffix.empty();
+}
+
+void subscribeGridEntityTopics(BridgeWorker& bridge, const TileGridConfig& grid) {
+  std::vector<std::string> sensor_entities;
+  std::vector<std::string> weather_entities;
+  collectGridEntities(grid, sensor_entities, weather_entities);
+  for (const auto& ent : sensor_entities) {
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, "state"));
+  }
+  for (const auto& ent : weather_entities) {
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, "weather"));
+  }
+}
+
+void subscribeGridAndBridgeTopics(BridgeWorker& bridge, const TileGridConfig& grid,
+                                  bool announce, const LinkPairingManager* pairing = nullptr) {
+  const std::string did = bridge.deviceId();
+  const std::string cfg_base = "tab5_lvgl/config/" + did;
+  bridge.enqueueSubscribe(cfg_base + "/bridge/apply");
+  bridge.enqueueSubscribe(cfg_base + "/bridge/icons");
+  subscribeGridEntityTopics(bridge, grid);
+
+  if (announce) {
+    const DeviceConfig cfg = configManager.getConfig();
+    const char* base = cfg.mqtt_base_topic[0] != '\0' ? cfg.mqtt_base_topic : "tab5_lvgl";
+    const std::string ha_prefix = haStatestreamPrefix();
+    const String payload = haBridgeConfig.buildJsonPayload(did.c_str(), base, ha_prefix.c_str());
+    if (payload.length()) {
+      const std::string announce_topic = cfg_base + "/bridge";
+      std::string out_payload(payload.c_str());
+      if (pairing && pairing->hasKey()) {
+        out_payload = pairing->signAnnouncement(announce_topic, out_payload);
+      }
+      bridge.enqueuePublish(announce_topic, out_payload, true);
+    }
+  }
+}
 
 void buildScreen(AppState& app);
 
@@ -107,23 +183,104 @@ void onHomeClicked(lv_event_t* e) {
   app->folder_switch_pending = true;
 }
 
+std::vector<uint16_t> collectDashboardPages() {
+  std::vector<uint16_t> pages;
+  pages.push_back(0);
+  TileGridConfig tmp{};
+  for (const auto& f : tileConfig.getFolders()) {
+    if (f.id == 0) continue;
+    if (!tileConfig.loadFolderGrid(f.id, tmp)) continue;
+    bool has_tile = false;
+    for (size_t i = 0; i < TILES_PER_GRID; ++i) {
+      if (tmp.tiles[i].type != TILE_EMPTY && !tmp.tiles[i].layout_hidden) {
+        has_tile = true;
+        break;
+      }
+    }
+    if (has_tile) pages.push_back(f.id);
+  }
+  return pages;
+}
+
+void switchPageByDelta(AppState* app, int delta) {
+  if (!app) return;
+  const std::vector<uint16_t> pages = collectDashboardPages();
+  if (pages.size() <= 1) return;
+  size_t pos = 0;
+  for (size_t i = 0; i < pages.size(); ++i) {
+    if (pages[i] == app->active_folder) {
+      pos = i;
+      break;
+    }
+  }
+  const size_t next = (pos + pages.size() + static_cast<size_t>(delta)) % pages.size();
+  if (pages[next] != app->active_folder) {
+    app->pending_folder = pages[next];
+    app->folder_switch_pending = true;
+    std::printf("[Swipe] Switching dashboard page %u -> %u\n",
+                static_cast<unsigned>(app->active_folder),
+                static_cast<unsigned>(app->pending_folder));
+  }
+}
+
+void onScreenGesture(lv_event_t* e) {
+  auto* app = static_cast<AppState*>(lv_event_get_user_data(e));
+  lv_indev_t* indev = lv_indev_active();
+  if (!app || !indev) return;
+  const lv_dir_t dir = lv_indev_get_gesture_dir(indev);
+  if (dir == LV_DIR_LEFT) {
+    lv_indev_wait_release(indev);
+    switchPageByDelta(app, +1);
+  } else if (dir == LV_DIR_RIGHT) {
+    lv_indev_wait_release(indev);
+    switchPageByDelta(app, -1);
+  }
+}
+
+void onPagePillClicked(lv_event_t* e) {
+  auto* app = static_cast<AppState*>(lv_event_get_user_data(e));
+  auto* btn = static_cast<lv_obj_t*>(lv_event_get_target(e));
+  if (!app || !btn) return;
+  const uint16_t target_id =
+      static_cast<uint16_t>(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(btn)));
+  if (target_id != app->active_folder) {
+    app->pending_folder = target_id;
+    app->folder_switch_pending = true;
+  }
+}
+
 lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
   const int col = static_cast<int>(tile.col);
   const int row = static_cast<int>(tile.row);
+  lv_obj_t* obj = nullptr;
 
   switch (tile.type) {
     case TILE_CLOCK:
-      return render_clock_tile(parent, col, row, tile, index);
+      obj = render_clock_tile(parent, col, row, tile, index);
+      break;
     case TILE_TEXT:
-      return render_text_tile(parent, col, row, tile, index);
+      obj = render_text_tile(parent, col, row, tile, index);
+      break;
+    case TILE_SENSOR:
+      obj = render_sensor_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_WEATHER:
+      obj = render_weather_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_POWER_FLOW:
+      obj = render_power_flow_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_ENERGY:
+      obj = render_energy_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
     case TILE_FOLDER:
     case TILE_SETTINGS:
     case TILE_BACK:
-      return render_navigate_tile(parent, col, row, tile, index);
+      obj = render_navigate_tile(parent, col, row, tile, index);
+      break;
     case TILE_EMPTY:
       return render_empty_tile(parent, col, row);
     default: {
-      // Fallback card for HA-backed tile types (full interactive renderers join in Phase 4).
       lv_obj_t* card = lv_button_create(parent);
       lv_obj_set_style_bg_color(card, lv_color_hex(ui_theme::card()), 0);
       lv_obj_set_style_radius(card, 22, 0);
@@ -137,9 +294,26 @@ lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
       lv_obj_set_style_text_color(lbl, lv_color_hex(ui_theme::text()), 0);
       lv_obj_set_style_text_font(lbl, &ui_font_24, 0);
       lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 0, 0);
-      return card;
+      obj = card;
+      break;
     }
   }
+
+  if (obj) {
+    tile_surface::set(obj, tile_surface::kNone);
+    apply_fractional_tile_geometry(obj, tile);
+    if (tile.bg_color != 0 && !tileTransparent(tile)) {
+      const uint32_t rgb = tile.bg_color & 0x00FFFFFFu;
+      lv_obj_set_style_bg_color(obj, lv_color_hex(rgb), LV_PART_MAIN | LV_STATE_DEFAULT);
+      lv_obj_set_style_bg_color(obj, lv_color_hex(brighten_rgb_color(rgb, 18)),
+                                LV_PART_MAIN | LV_STATE_PRESSED);
+    }
+    tile_icon_disc::apply_tile_options(obj, 0, true);
+    disable_pressed_recolor(obj);
+    tile_press::apply(obj);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
+  }
+  return obj;
 }
 
 void buildScreen(AppState& app) {
@@ -215,7 +389,28 @@ void buildScreen(AppState& app) {
   lv_obj_set_style_pad_column(controls, 12, 0);
   lv_obj_align(controls, LV_ALIGN_RIGHT_MID, 0, 0);
 
-  if (app.active_folder != 0) {
+  const std::vector<uint16_t> pages = collectDashboardPages();
+  if (pages.size() > 1) {
+    for (uint16_t pid : pages) {
+      lv_obj_t* pill = lv_button_create(controls);
+      const bool active = (pid == app.active_folder);
+      lv_obj_set_style_bg_color(pill, lv_color_hex(active ? 0x2B7FFF : 0x3A3A3C), 0);
+      lv_obj_set_style_radius(pill, 14, 0);
+      lv_obj_set_style_pad_hor(pill, 16, 0);
+      lv_obj_set_style_pad_ver(pill, 10, 0);
+      lv_obj_set_user_data(pill, reinterpret_cast<void*>(static_cast<uintptr_t>(pid)));
+      lv_obj_add_event_cb(pill, onPagePillClicked, LV_EVENT_CLICKED, &app);
+      lv_obj_t* plbl = lv_label_create(pill);
+      if (pid == 0) {
+        lv_label_set_text(plbl, "Home");
+      } else {
+        const FolderEntry* fe = tileConfig.getFolder(pid);
+        lv_label_set_text(plbl, (fe && fe->name[0]) ? fe->name : "Seite");
+      }
+      lv_obj_set_style_text_font(plbl, &ui_font_20, 0);
+      lv_obj_set_style_text_color(plbl, lv_color_hex(0xFFFFFF), 0);
+    }
+  } else if (app.active_folder != 0) {
     lv_obj_t* home_btn = lv_button_create(controls);
     lv_obj_set_style_bg_color(home_btn, lv_color_hex(0x3A3A3C), 0);
     lv_obj_set_style_radius(home_btn, 14, 0);
@@ -270,15 +465,22 @@ void buildScreen(AppState& app) {
   lv_obj_set_layout(app.grid_container, LV_LAYOUT_GRID);
   lv_obj_set_grid_dsc_array(app.grid_container, app.col_dsc.data(), app.row_dsc.data());
   lv_obj_set_scrollbar_mode(app.grid_container, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_add_flag(app.grid_container, LV_OBJ_FLAG_GESTURE_BUBBLE);
 
-  TileGridConfig folder_grid{};
-  tileConfig.loadFolderGrid(app.active_folder, folder_grid);
+  tileConfig.loadFolderGrid(app.active_folder, app.active_grid);
+  resetTileWidgetSlots(&app.active_grid);
 
   for (size_t i = 0; i < TILES_PER_GRID; ++i) {
-    const Tile& t = folder_grid.tiles[i];
+    const Tile& t = app.active_grid.tiles[i];
     if (t.type == TILE_EMPTY || t.layout_hidden) continue;
     if (!grid_layout::inside(t.col, t.row, t.span_w, t.span_h)) continue;
     renderTile(app.grid_container, t, static_cast<uint8_t>(i));
+  }
+
+  refreshActiveTilesFromCache();
+  power_flow_shown(app.grid_container);
+  if (app.bridge && app.bridge->isConnected() && !app.bridge->isPairMode()) {
+    subscribeGridEntityTopics(*app.bridge, app.active_grid);
   }
 }
 
@@ -312,6 +514,7 @@ int main(int argc, char** argv) {
   mdi_icon_store::begin();
 
   const bool has_config = configManager.load();
+  haBridgeConfig.load();
   ui_theme::set(has_config ? configManager.getConfig().theme : 0);
 
   lv_init();
@@ -337,9 +540,12 @@ int main(int argc, char** argv) {
     touch.init(display.display(), cfg, display.logicalWidth(), display.logicalHeight());
   }
 
+  LinkPairingManager pairing;
+  pairing.begin();
+
   BridgeWorker bridge;
   if (!cfg.smoke_test) {
-    bridge.start();
+    bridge.start(&pairing);
   }
 
   AppState app;
@@ -357,8 +563,9 @@ int main(int argc, char** argv) {
       app.rebuild_pending.store(true);
     };
     cbs.on_mqtt_reconfigure = [&bridge]() { bridge.requestReconnect(); };
+    cbs.on_grid_change = [&app]() { app.rebuild_pending.store(true); };
     cbs.on_restart_requested = []() { g_running.store(false); };
-    if (web_admin.start(cfg.http_port, &cfg, &display, &touch, &bridge, std::move(cbs))) {
+    if (web_admin.start(cfg.http_port, &cfg, &display, &touch, &bridge, std::move(cbs), &pairing)) {
       app.web_port = web_admin.port();
     }
   }
@@ -376,22 +583,94 @@ int main(int argc, char** argv) {
     }
   });
 
+  lv_obj_add_event_cb(lv_screen_active(), onScreenGesture, LV_EVENT_GESTURE, &app);
   buildScreen(app);
 
+  uint32_t last_connect_gen = 0;
+  std::string last_status_shown;
   int frames = 0;
   while (g_running.load()) {
     if (app.folder_switch_pending) {
       app.folder_switch_pending = false;
       app.active_folder = app.pending_folder;
       buildScreen(app);
+      last_status_shown.clear();
     } else if (app.rebuild_pending.exchange(false)) {
       ui_theme::set(app.theme_mode.load());
       buildScreen(app);
+      last_status_shown.clear();
     }
 
-    bridge.drainInbound([](const InboundBridgeMessage& msg) {
+    const uint32_t connect_gen = bridge.connectGeneration();
+    if (connect_gen != last_connect_gen && bridge.isConnected()) {
+      last_connect_gen = connect_gen;
+      if (bridge.isPairMode()) {
+        pairing.onLinkConnected(true, bridge);
+      } else {
+        subscribeGridAndBridgeTopics(bridge, app.active_grid, true, &pairing);
+      }
+    }
+
+    const std::string apply_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/bridge/apply";
+    const std::string icons_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/bridge/icons";
+    bridge.drainInbound([&](const InboundBridgeMessage& msg) {
+      if (pairing.handleInboundMessage(msg.topic, msg.payload, bridge)) {
+        return;
+      }
+      if (msg.topic == apply_topic) {
+        bool reload = false;
+        bool icons_changed = false;
+        if (haBridgeConfig.applyJson(msg.payload.c_str(), &reload, &icons_changed)) {
+          std::printf("[Bridge] Applied HA Bridge config (%zu bytes, reload=%d)\n",
+                      msg.payload.size(), reload ? 1 : 0);
+          if (reload) {
+            subscribeGridEntityTopics(bridge, app.active_grid);
+          }
+          refreshActiveTilesFromCache();
+        }
+        return;
+      }
+      if (msg.topic == icons_topic) {
+        haBridgeConfig.applyIconUpdate(msg.payload.c_str());
+        return;
+      }
+      std::string entity_id;
+      std::string suffix;
+      if (parseStatestreamTopic(msg.topic, entity_id, suffix)) {
+        if (suffix == "weather") {
+          applyWeatherStateUpdate(entity_id, msg.payload);
+        } else if (suffix == "state") {
+          applySensorStateUpdate(entity_id, msg.payload);
+        }
+        return;
+      }
       std::printf("[Bridge/In] %s (%zu bytes)\n", msg.topic.c_str(), msg.payload.size());
     });
+
+    pairing.service(bridge);
+    process_power_flow_updates();
+
+    if (app.status_label) {
+      std::string status_now = bridge.statusText();
+      const std::string code = pairing.pairingNumber();
+      if (!code.empty()) {
+        status_now = "PAIR CODE: " + code + "  |  " + status_now;
+      } else if (pairing.isWindowOpen()) {
+        status_now = "PAIRING OPEN (120s)  |  " + status_now;
+      }
+      if (status_now != last_status_shown) {
+        last_status_shown = status_now;
+        char sub_buf[256];
+        std::snprintf(sub_buf, sizeof(sub_buf),
+                      "%s (%u cores)  |  %s  |  backend=%s  |  web=:%u  |  %s",
+                      app.cfg->board_model.c_str(), app.cfg->cpu_cores,
+                      app.cfg->effective_mode == RenderMode::Native1080p ? "Option B 1080p" : "Option A 720p",
+                      backendName(app.display->activeBackend()),
+                      static_cast<unsigned>(app.web_port),
+                      status_now.c_str());
+        lv_label_set_text(app.status_label, sub_buf);
+      }
+    }
 
     const uint32_t delay_ms = lv_timer_handler();
     ++frames;

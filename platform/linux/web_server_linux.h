@@ -9,6 +9,7 @@
 #include "bridge_worker.h"
 #include "drivers/display_backend.h"
 #include "drivers/input_evdev.h"
+#include "link_pairing.h"
 #include "runtime_config.h"
 
 namespace hometiles_linux {
@@ -16,6 +17,7 @@ namespace hometiles_linux {
 struct WebAdminCallbacks {
   std::function<void(uint8_t theme_mode)> on_theme_change;
   std::function<void()> on_mqtt_reconfigure;
+  std::function<void()> on_grid_change;
   std::function<void()> on_restart_requested;
 };
 
@@ -29,8 +31,8 @@ class LinuxWebAdminServer {
   LinuxWebAdminServer& operator=(const LinuxWebAdminServer&) = delete;
 
   bool start(uint16_t port, RuntimeConfig* cfg, const DisplayBackend* display,
-             const EvdevTouchInput* touch, const BridgeWorker* bridge,
-             WebAdminCallbacks callbacks);
+             const EvdevTouchInput* touch, BridgeWorker* bridge,
+             WebAdminCallbacks callbacks, LinkPairingManager* pairing = nullptr);
   void stop();
   bool isRunning() const { return running_.load(); }
   uint16_t port() const { return port_; }
@@ -49,7 +51,8 @@ class LinuxWebAdminServer {
   RuntimeConfig* cfg_ = nullptr;
   const DisplayBackend* display_ = nullptr;
   const EvdevTouchInput* touch_ = nullptr;
-  const BridgeWorker* bridge_ = nullptr;
+  BridgeWorker* bridge_ = nullptr;
+  LinkPairingManager* pairing_ = nullptr;
   WebAdminCallbacks callbacks_{};
 };
 

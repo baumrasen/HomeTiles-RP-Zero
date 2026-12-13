@@ -1,0 +1,404 @@
+#include "link_pairing.h"
+
+#include <Arduino.h>
+#include <Preferences.h>
+
+#include <cstdio>
+#include <cstring>
+
+#include "bridge_worker.h"
+#include "src/core/config/config_manager.h"
+#include "src/core/security/secure_random.h"
+#include "src/core/security/x25519.h"
+#include "src/network/link/link_config.h"
+
+namespace hometiles_linux {
+
+namespace {
+
+constexpr const char* kPrefsNamespace = "tab5_config";
+constexpr const char* kRecordKey = "cmd_pairing";
+constexpr uint32_t kWindowDurationMs = 120000;
+constexpr uint32_t kConfirmRepeatMs = 2000;
+
+bool linkTopicRootValid(const std::string& value, size_t max_len) {
+  if (value.empty() || value.size() >= max_len || value.back() == '/') return false;
+  for (char c : value) {
+    if (c <= 0x20 || c > 0x7E || c == '"' || c == '\\' || c == '+' || c == '#') return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+void LinkPairingManager::begin() {
+  std::lock_guard<std::mutex> lock(mtx_);
+  has_key_ = false;
+  ht_crypto::secureZero(key_, sizeof(key_));
+  ht_crypto::secureZero(&keys_, sizeof(keys_));
+
+  Preferences prefs;
+  if (prefs.begin(kPrefsNamespace, true)) {
+    command_channel::PairingRecord rec{};
+    if (prefs.getBytesLength(kRecordKey) == sizeof(rec) &&
+        prefs.getBytes(kRecordKey, &rec, sizeof(rec)) == sizeof(rec)) {
+      if (command_channel::applyRecord(rec, key_)) {
+        command_channel::deriveKeys(key_, keys_);
+        has_key_ = true;
+        std::printf("[LinkPair] Loaded stored pairing key (id=%s)\n", keys_.key_id);
+      }
+    }
+    ht_crypto::secureZero(&rec, sizeof(rec));
+    prefs.end();
+  }
+}
+
+bool LinkPairingManager::hasKey() const {
+  std::lock_guard<std::mutex> lock(mtx_);
+  return has_key_;
+}
+
+bool LinkPairingManager::getKey(uint8_t out_key[command_channel::kPairKeySize],
+                                char out_key_id[command_channel::kKeyIdHexSize]) const {
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (!has_key_) return false;
+  if (out_key) std::memcpy(out_key, key_, command_channel::kPairKeySize);
+  if (out_key_id) std::memcpy(out_key_id, keys_.key_id, command_channel::kKeyIdHexSize);
+  return true;
+}
+
+std::string LinkPairingManager::signAnnouncement(const std::string& topic,
+                                                 const std::string& payload) const {
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (!has_key_ || topic.empty() || payload.empty()) return payload;
+  const size_t cap = payload.size() + command_channel::kAnnouncementSignatureOverhead + 16;
+  std::string out(cap, '\0');
+  const size_t len = command_channel::signAnnouncement(
+      keys_.announce, topic.c_str(), payload.c_str(), payload.size(), out.data(), out.size());
+  if (len == 0) return payload;
+  out.resize(len);
+  return out;
+}
+
+void LinkPairingManager::openWindow() {
+  std::lock_guard<std::mutex> lock(mtx_);
+  const uint32_t now = millis();
+  window_until_ms_ = (now + kWindowDurationMs) ? (now + kWindowDurationMs) : 1;
+  phase_ = LinkPairPhase::Discoverable;
+  last_error_.clear();
+  attempt_active_ = false;
+  std::printf("[LinkPair] Pairing window opened for 120s\n");
+}
+
+bool LinkPairingManager::isWindowOpen() const {
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (window_until_ms_ == 0) return false;
+  return static_cast<int32_t>(window_until_ms_ - millis()) > 0;
+}
+
+std::string LinkPairingManager::baseTopicUnlocked() const {
+  const DeviceConfig cfg = configManager.getConfig();
+  if (cfg.mqtt_base_topic[0] != '\0') return std::string(cfg.mqtt_base_topic);
+  return "tab5_lvgl";
+}
+
+void LinkPairingManager::clearKeyUnlocked() {
+  has_key_ = false;
+  ht_crypto::secureZero(key_, sizeof(key_));
+  ht_crypto::secureZero(&keys_, sizeof(keys_));
+  Preferences prefs;
+  if (prefs.begin(kPrefsNamespace, false)) {
+    prefs.remove(kRecordKey);
+    prefs.end();
+  }
+}
+
+void LinkPairingManager::saveKeyUnlocked(const uint8_t key[command_channel::kPairKeySize]) {
+  std::memcpy(key_, key, command_channel::kPairKeySize);
+  command_channel::deriveKeys(key_, keys_);
+  has_key_ = true;
+
+  command_channel::PairingRecord rec = command_channel::makeRecord(key_);
+  Preferences prefs;
+  if (prefs.begin(kPrefsNamespace, false)) {
+    prefs.putBytes(kRecordKey, &rec, sizeof(rec));
+    prefs.end();
+  }
+  ht_crypto::secureZero(&rec, sizeof(rec));
+}
+
+bool LinkPairingManager::acceptLinkSetup(const std::string& host, uint16_t port,
+                                         const std::string& base,
+                                         const std::string& ha_prefix,
+                                         std::string& error_out) {
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (window_until_ms_ == 0 || static_cast<int32_t>(window_until_ms_ - millis()) <= 0) {
+    error_out = "Press Pair on the panel first";
+    return false;
+  }
+  if (!link_config::validHost(host.c_str()) || port == 0 ||
+      !linkTopicRootValid(base, CONFIG_MQTT_BASE_MAX) ||
+      !linkTopicRootValid(ha_prefix, CONFIG_HA_PREFIX_MAX)) {
+    error_out = "Invalid link settings";
+    return false;
+  }
+
+  DeviceConfig cfg = configManager.getConfig();
+  std::snprintf(cfg.mqtt_base_topic, sizeof(cfg.mqtt_base_topic), "%s", base.c_str());
+  std::snprintf(cfg.ha_prefix, sizeof(cfg.ha_prefix), "%s", ha_prefix.c_str());
+  cfg.mqtt_host[0] = '\0';
+  cfg.mqtt_user[0] = '\0';
+  cfg.mqtt_pass[0] = '\0';
+  cfg.configured = true;
+  if (!configManager.save(cfg)) {
+    error_out = "Could not store base topic";
+    return false;
+  }
+
+  link_config::Settings settings{};
+  std::snprintf(settings.host, sizeof(settings.host), "%s", host.c_str());
+  settings.port = port;
+  settings.pair_requested = true;
+  if (!link_config::save(settings)) {
+    error_out = "Could not store link settings";
+    return false;
+  }
+
+  clearKeyUnlocked();
+  window_until_ms_ = 0;
+  phase_ = LinkPairPhase::WaitingLink;
+  attempt_active_ = false;
+  last_error_.clear();
+
+  std::printf("[LinkPair] Accepted Bridge address %s:%u (base=%s, ha_prefix=%s)\n",
+              host.c_str(), static_cast<unsigned>(port), base.c_str(), ha_prefix.c_str());
+  return true;
+}
+
+void LinkPairingManager::publishPairUnlocked(BridgeWorker& worker, const char* type,
+                                             const char* field, const uint8_t* bytes,
+                                             size_t bytes_len, const char* text) {
+  char buf[command_channel::kMaxPairMessageLength];
+  const size_t len = command_channel::buildPairMessage(
+      type, attempt_.id, field, bytes, bytes_len, text, buf, sizeof(buf));
+  if (len == 0) return;
+  const std::string topic = baseTopicUnlocked() + "/pair/panel";
+  worker.enqueuePublish(topic, std::string(buf, len), false);
+}
+
+void LinkPairingManager::onLinkConnected(bool pair_mode, BridgeWorker& worker) {
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (!pair_mode) return;
+
+  // Start a fresh X25519 numeric-comparison pairing attempt over the link.
+  ht_crypto::secureZero(&attempt_, sizeof(attempt_));
+  uint8_t id_bytes[command_channel::kPairIdSize];
+  secure_random::fill(id_bytes, sizeof(id_bytes));
+  secure_random::fill(attempt_.secret, sizeof(attempt_.secret));
+  secure_random::fill(attempt_.n_p, sizeof(attempt_.n_p));
+  if (!x25519::publicKey(attempt_.secret, attempt_.pk_p)) {
+    phase_ = LinkPairPhase::Failed;
+    last_error_ = "RNG/X25519 failure";
+    return;
+  }
+  ht_crypto::hexEncode(id_bytes, sizeof(id_bytes), attempt_.id, sizeof(attempt_.id));
+  attempt_.started_ms = millis();
+  attempt_active_ = true;
+  phase_ = LinkPairPhase::Asking;
+  last_error_.clear();
+
+  const std::string sub_topic = baseTopicUnlocked() + "/pair/bridge";
+  worker.enqueueSubscribe(sub_topic);
+  publishPairUnlocked(worker, "start", "pk", attempt_.pk_p, sizeof(attempt_.pk_p), nullptr);
+  std::printf("[LinkPair] Sent pairing start (id=%s) on %s/pair/panel\n",
+              attempt_.id, baseTopicUnlocked().c_str());
+}
+
+void LinkPairingManager::completePairingUnlocked(BridgeWorker& worker) {
+  saveKeyUnlocked(attempt_.key);
+  link_config::setPairRequested(false);
+  phase_ = LinkPairPhase::Done;
+  attempt_active_ = false;
+  ht_crypto::secureZero(attempt_.secret, sizeof(attempt_.secret));
+  ht_crypto::secureZero(attempt_.key, sizeof(attempt_.key));
+  std::printf("[LinkPair] Pairing completed! Key ID=%s — switching to encrypted session mode\n",
+              keys_.key_id);
+  worker.requestReconnect();
+}
+
+bool LinkPairingManager::handleInboundMessage(const std::string& topic,
+                                              const std::string& payload,
+                                              BridgeWorker& worker) {
+  std::lock_guard<std::mutex> lock(mtx_);
+  const std::string expected_topic = baseTopicUnlocked() + "/pair/bridge";
+  if (topic != expected_topic) return false;
+  if (!attempt_active_) return true;
+
+  command_channel::PairMessage msg;
+  if (!command_channel::parsePairMessage(payload.c_str(), payload.size(), msg)) {
+    return true;
+  }
+  if (std::strcmp(msg.id, attempt_.id) != 0) {
+    return true;
+  }
+
+  switch (msg.type) {
+    case command_channel::PairType::Commit: {
+      if (phase_ != LinkPairPhase::Asking || attempt_.have_commit) return true;
+      std::memcpy(attempt_.pk_b, msg.pk, sizeof(attempt_.pk_b));
+      std::memcpy(attempt_.commit, msg.c, sizeof(attempt_.commit));
+      attempt_.have_commit = true;
+      publishPairUnlocked(worker, "nonce", "n", attempt_.n_p, sizeof(attempt_.n_p), nullptr);
+      std::printf("[LinkPair] Received Bridge commit, sent panel nonce\n");
+      break;
+    }
+    case command_channel::PairType::Nonce: {
+      if (phase_ != LinkPairPhase::Asking || !attempt_.have_commit || attempt_.have_number) {
+        return true;
+      }
+      uint8_t expected[ht_crypto::kSha256Size];
+      command_channel::pairingCommit(attempt_.pk_b, attempt_.pk_p, msg.n, expected);
+      if (!ht_crypto::equalConstantTime(expected, attempt_.commit, sizeof(expected))) {
+        std::printf("[LinkPair] Commit verification failed; ignoring nonce\n");
+        return true;
+      }
+      uint8_t shared[command_channel::kPairKeySize];
+      uint8_t transcript[ht_crypto::kSha256Size];
+      const std::string base = baseTopicUnlocked();
+      if (!x25519::sharedSecret(attempt_.secret, attempt_.pk_b, shared) ||
+          !command_channel::pairingTranscript(base.c_str(), attempt_.pk_p, attempt_.pk_b,
+                                              attempt_.n_p, msg.n, transcript)) {
+        ht_crypto::secureZero(shared, sizeof(shared));
+        phase_ = LinkPairPhase::Failed;
+        last_error_ = "X25519 shared secret failed";
+        attempt_active_ = false;
+        return true;
+      }
+      attempt_.number = command_channel::pairingNumber(transcript);
+      command_channel::pairingKey(shared, transcript, attempt_.key);
+      ht_crypto::secureZero(shared, sizeof(shared));
+      command_channel::pairingConfirmation(attempt_.key, transcript, true,
+                                           attempt_.confirm_panel);
+      command_channel::pairingConfirmation(attempt_.key, transcript, false,
+                                           attempt_.confirm_bridge);
+      attempt_.have_number = true;
+      phase_ = LinkPairPhase::Compare;
+
+      char num_str[command_channel::kPairNumberDisplaySize];
+      command_channel::formatPairingNumber(attempt_.number, num_str);
+      std::printf("[LinkPair] Pairing code ready: %s (confirm on panel and in Home Assistant)\n",
+                  num_str);
+      break;
+    }
+    case command_channel::PairType::Confirm: {
+      if (!attempt_.have_number) return true;
+      if (!ht_crypto::equalConstantTime(msg.m, attempt_.confirm_bridge,
+                                        sizeof(attempt_.confirm_bridge))) {
+        std::printf("[LinkPair] Bridge confirmation MAC mismatch\n");
+        return true;
+      }
+      attempt_.peer_confirmed = true;
+      std::printf("[LinkPair] Home Assistant confirmed pairing code\n");
+      if (attempt_.local_confirmed) {
+        completePairingUnlocked(worker);
+      }
+      break;
+    }
+    case command_channel::PairType::Abort: {
+      phase_ = LinkPairPhase::Failed;
+      last_error_ = msg.reason[0] ? std::string("Bridge aborted: ") + msg.reason
+                                  : std::string("Bridge aborted");
+      attempt_active_ = false;
+      link_config::setPairRequested(false);
+      std::printf("[LinkPair] %s\n", last_error_.c_str());
+      break;
+    }
+    default:
+      break;
+  }
+  return true;
+}
+
+void LinkPairingManager::service(BridgeWorker& worker) {
+  std::lock_guard<std::mutex> lock(mtx_);
+  const uint32_t now = millis();
+  if (phase_ == LinkPairPhase::Discoverable && window_until_ms_ != 0 &&
+      static_cast<int32_t>(window_until_ms_ - now) <= 0) {
+    window_until_ms_ = 0;
+    phase_ = LinkPairPhase::Idle;
+    std::printf("[LinkPair] Pairing window expired\n");
+  }
+  if (attempt_active_ && phase_ == LinkPairPhase::Confirmed &&
+      now - attempt_.last_confirm_ms >= kConfirmRepeatMs) {
+    publishPairUnlocked(worker, "confirm", "m", attempt_.confirm_panel,
+                        sizeof(attempt_.confirm_panel), nullptr);
+    attempt_.last_confirm_ms = now;
+  }
+}
+
+bool LinkPairingManager::confirm(BridgeWorker& worker) {
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (!attempt_active_ || phase_ != LinkPairPhase::Compare) return false;
+  attempt_.local_confirmed = true;
+  phase_ = LinkPairPhase::Confirmed;
+  attempt_.last_confirm_ms = millis();
+  publishPairUnlocked(worker, "confirm", "m", attempt_.confirm_panel,
+                      sizeof(attempt_.confirm_panel), nullptr);
+  std::printf("[LinkPair] Panel confirmed pairing code\n");
+  if (attempt_.peer_confirmed) {
+    completePairingUnlocked(worker);
+  }
+  return true;
+}
+
+void LinkPairingManager::cancel() {
+  std::lock_guard<std::mutex> lock(mtx_);
+  window_until_ms_ = 0;
+  attempt_active_ = false;
+  phase_ = LinkPairPhase::Idle;
+  last_error_.clear();
+}
+
+void LinkPairingManager::clearPairing() {
+  std::lock_guard<std::mutex> lock(mtx_);
+  clearKeyUnlocked();
+  link_config::clear();
+  window_until_ms_ = 0;
+  attempt_active_ = false;
+  phase_ = LinkPairPhase::Idle;
+  last_error_.clear();
+}
+
+LinkPairPhase LinkPairingManager::phase() const {
+  std::lock_guard<std::mutex> lock(mtx_);
+  return phase_;
+}
+
+const char* LinkPairingManager::phaseName() const {
+  switch (phase()) {
+    case LinkPairPhase::Idle: return "idle";
+    case LinkPairPhase::Discoverable: return "discoverable";
+    case LinkPairPhase::WaitingLink: return "waiting_link";
+    case LinkPairPhase::Asking: return "asking";
+    case LinkPairPhase::Compare: return "compare";
+    case LinkPairPhase::Confirmed: return "confirmed";
+    case LinkPairPhase::Done: return "done";
+    case LinkPairPhase::Failed: return "failed";
+  }
+  return "idle";
+}
+
+std::string LinkPairingManager::pairingNumber() const {
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (!attempt_active_ || !attempt_.have_number) return std::string();
+  char buf[command_channel::kPairNumberDisplaySize];
+  command_channel::formatPairingNumber(attempt_.number, buf);
+  return std::string(buf);
+}
+
+std::string LinkPairingManager::lastError() const {
+  std::lock_guard<std::mutex> lock(mtx_);
+  return last_error_;
+}
+
+}  // namespace hometiles_linux

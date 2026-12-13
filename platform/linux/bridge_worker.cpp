@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include "link_pairing.h"
 #include "src/core/config/config_manager.h"
 #include "src/network/link/bridge_transport_client.h"
 #include "src/network/link/link_config.h"
@@ -51,8 +52,9 @@ BridgeWorker::~BridgeWorker() {
   stop();
 }
 
-void BridgeWorker::start() {
+void BridgeWorker::start(LinkPairingManager* pairing) {
   if (running_.exchange(true)) return;
+  pairing_ = pairing;
   device_id_ = computeLinuxDeviceId();
   thread_ = std::thread(&BridgeWorker::workerLoop, this);
 }
@@ -149,11 +151,39 @@ void BridgeWorker::workerLoop() {
           link_mode_.store(true);
           client.useLink(true);
           client.setServer(link_cfg.host, link_cfg.port);
-          setStatus(std::string("Link configured: ") + link_cfg.host + ":" +
-                    std::to_string(link_cfg.port));
-          next_retry_ms = now + 5000;
+          const std::string base =
+              cfg.mqtt_base_topic[0] != '\0' ? std::string(cfg.mqtt_base_topic) : "tab5_lvgl";
+          uint8_t key[command_channel::kPairKeySize] = {};
+          char key_id[command_channel::kKeyIdHexSize] = {};
+          const bool have_key = pairing_ && pairing_->getKey(key, key_id);
+          const bool want_pair = link_cfg.pair_requested || !have_key;
+
+          setStatus(std::string(want_pair ? "Pairing Link " : "Connecting Link ") +
+                    link_cfg.host + ":" + std::to_string(link_cfg.port));
+          const bool ok = want_pair
+                              ? client.link().connect(device_id_.c_str(), base.c_str(), nullptr, nullptr)
+                              : client.link().connect(device_id_.c_str(), base.c_str(), key, key_id);
+          ht_crypto::secureZero(key, sizeof(key));
+          if (ok) {
+            pair_mode_.store(want_pair);
+            connected_.store(true);
+            connect_gen_.fetch_add(1);
+            setStatus(std::string(want_pair ? "Link pairing: " : "Bridge Link: ") + link_cfg.host);
+            std::printf("[BridgeWorker] Connected Direct Link %s:%u (%s)\n",
+                        link_cfg.host, static_cast<unsigned>(link_cfg.port),
+                        want_pair ? "pair-mode" : "session-mode");
+          } else {
+            pair_mode_.store(false);
+            setStatus(std::string("Link retry (") + std::to_string(client.link().state()) +
+                      "): " + link_cfg.host);
+            std::printf("[BridgeWorker] Direct Link connect failed (%s:%u, state=%d, refuse='%s')\n",
+                        link_cfg.host, static_cast<unsigned>(link_cfg.port),
+                        client.link().state(), client.link().refuseReason());
+            next_retry_ms = now + 3000;
+          }
         } else if (cfg.mqtt_host[0] != '\0' && cfg.mqtt_port > 0) {
           link_mode_.store(false);
+          pair_mode_.store(false);
           client.useLink(false);
           client.setServer(cfg.mqtt_host, cfg.mqtt_port);
 
@@ -167,6 +197,7 @@ void BridgeWorker::workerLoop() {
                     std::to_string(cfg.mqtt_port));
           if (client.mqtt().connect(client_id.c_str(), user, pass)) {
             connected_.store(true);
+            connect_gen_.fetch_add(1);
             setStatus(std::string("MQTT connected: ") + cfg.mqtt_host);
             std::printf("[BridgeWorker] Connected to MQTT %s:%u as %s\n",
                         cfg.mqtt_host, static_cast<unsigned>(cfg.mqtt_port), client_id.c_str());
