@@ -36,9 +36,10 @@ bool probeTouchDevice(const std::string& path, bool& use_mt_out, std::string& na
     return false;
   }
 
-  unsigned long ev_bits[(EV_MAX + 63) / 64] = {};
-  unsigned long abs_bits[(ABS_MAX + 63) / 64] = {};
-  unsigned long key_bits[(KEY_MAX + 63) / 64] = {};
+  constexpr size_t kBitsPerLong = sizeof(unsigned long) * 8U;
+  unsigned long ev_bits[(EV_MAX + kBitsPerLong) / kBitsPerLong] = {};
+  unsigned long abs_bits[(ABS_MAX + kBitsPerLong) / kBitsPerLong] = {};
+  unsigned long key_bits[(KEY_MAX + kBitsPerLong) / kBitsPerLong] = {};
 
   bool ok = false;
   if (::ioctl(fd, EVIOCGBIT(0, sizeof(ev_bits)), ev_bits) >= 0 &&

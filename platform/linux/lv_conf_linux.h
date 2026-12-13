@@ -47,6 +47,7 @@
 #define LV_USE_ASSERT_MALLOC 1
 
 /* Fonts enabled for Phase 1 bring-up (HomeTiles custom fonts join in Phase 2). */
+#define LV_FONT_FMT_TXT_LARGE 1
 #define LV_USE_FONT_COMPRESSED 1
 #define LV_FONT_MONTSERRAT_14 1
 #define LV_FONT_MONTSERRAT_16 1

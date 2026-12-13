@@ -54,22 +54,18 @@ bool DisplayBackend::tryInitDrm(const RuntimeConfig& cfg, Resolution target) {
   }
   lv_linux_drm_set_file(disp_, cfg.drm_device.c_str(), -1);
 
-  if (cfg.effective_mode == RenderMode::Scaled720p) {
-    // Option A: render logically at 1280x720; vc4-kms-v3d HVS scales to 1920x1080 HDMI.
-    lv_display_set_resolution(disp_, target.width, target.height);
-    hardware_scaled_ = true;
-  } else {
-    hardware_scaled_ = false;
-  }
-
+  // LVGL's built-in linux_drm driver commits SRC_W == CRTC_W (1:1 native panel mode).
+  // Keep LVGL's logical resolution equal to the active DRM mode so the UI fills the
+  // entire HDMI panel and HID touch coordinates match 1:1.
   logical_w_ = static_cast<uint16_t>(lv_display_get_horizontal_resolution(disp_));
   logical_h_ = static_cast<uint16_t>(lv_display_get_vertical_resolution(disp_));
+  hardware_scaled_ = false;
   drm_device_path_ = cfg.drm_device;
   active_backend_ = DisplayBackendKind::Drm;
   applyRotation(cfg.rotation_deg);
-  std::printf("[Display/DRM] Ready on %s (%ux%u, scaled_720p=%s)\n",
+  std::printf("[Display/DRM] Ready on %s (%ux%u, native 1:1 DRM mode)\n",
               cfg.drm_device.c_str(), static_cast<unsigned>(logical_w_),
-              static_cast<unsigned>(logical_h_), hardware_scaled_ ? "yes" : "no");
+              static_cast<unsigned>(logical_h_));
   return true;
 #else
   (void)cfg;

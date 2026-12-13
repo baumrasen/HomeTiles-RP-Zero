@@ -89,6 +89,17 @@ void testTouchMapping() {
   assert(!rot180.pressed);
   assert(rot180.x == 1279);
   assert(rot180.y == 719);
+
+  // ILITEK-TP 0..9600 range mapped to 1920x1080
+  TouchCalibration ilitek;
+  ilitek.min_x = 0;
+  ilitek.max_x = 9600;
+  ilitek.min_y = 0;
+  ilitek.max_y = 9600;
+  const TouchPoint ilitek_mid = mapTouchCoordinate(4800, 4800, true, ilitek, 1920, 1080);
+  assert(ilitek_mid.pressed);
+  assert(ilitek_mid.x >= 959 && ilitek_mid.x <= 960);
+  assert(ilitek_mid.y >= 539 && ilitek_mid.y <= 540);
 }
 
 void testCoreSubsystemsPersistenceAndLayout() {

@@ -28,7 +28,17 @@ For offline builds, pass `-DHOMETILES_LVGL_DIR=/path/to/lvgl -DHOMETILES_ARDUINO
 
 ## Raspberry Pi Zero 1 & Zero 2 W Deployment
 
-Ensure `vc4-kms-v3d` is enabled in `/boot/firmware/config.txt` (default on Raspberry Pi OS Bookworm/Trixie), then run the idempotent installer on the Pi:
+### 1. Enable DRM/KMS (`vc4-kms-v3d`)
+
+For smooth HDMI output, hardware `720p → 1080p` scaling (Option A on Pi Zero 1), and DPMS display sleep, `vc4-kms-v3d` must be active (providing `/dev/dri/card0`):
+- **Raspberry Pi OS (Bookworm/Trixie):** enabled by default in `/boot/firmware/config.txt`.
+- **DietPi:** disabled by default — uncomment `dtoverlay=vc4-kms-v3d,noaudio` (or `dtoverlay=vc4-kms-v3d` for HDMI audio) in `/boot/firmware/config.txt` (or enable KMS/DRM via `dietpi-config` → Display Options) and **reboot**. Verify with `ls /dev/dri`.
+
+*(Without `/dev/dri`, `hometiles-linux` falls back to `/dev/fb0` without hardware plane scaling.)*
+
+### 2. Install & Start
+
+Run the idempotent installer on the Pi:
 
 ```bash
 bash platform/linux/packaging/install-rpi.sh
@@ -40,15 +50,24 @@ This builds a Release binary, creates the unprivileged `hometiles` system user (
 - `/etc/udev/rules.d/99-hometiles-input.rules`
 - `/etc/systemd/system/hometiles.service` (Web Admin on port 80 via `CAP_NET_BIND_SERVICE`)
 
-## Building a `.deb` Package
+## Building `.deb` Packages for Raspberry Pi (Cross-Compile on PC)
+
+Build genuine **ARMv6 (`armhf`, Pi Zero 1/W)** and **ARMv8 (`arm64`, Pi Zero 2 W)** `.deb` packages directly on your x86_64 Linux PC using `podman` or `docker`:
 
 ```bash
-bash platform/linux/packaging/build-deb.sh --binary=build/linux-rpi/hometiles-linux
-# Install on Raspberry Pi OS:
-sudo apt install ./build/packages/hometiles-linux_*_armhf.deb
+# Build both armhf (Pi Zero 1) and arm64 (Pi Zero 2 W):
+./platform/linux/packaging/build-rpi-deb.sh all
+
+# Or build a single target:
+./platform/linux/packaging/build-rpi-deb.sh armhf
+./platform/linux/packaging/build-rpi-deb.sh arm64
+
+# Install on Raspberry Pi OS / DietPi:
+sudo dpkg -i hometiles-linux_*_armhf.deb   # Pi Zero 1 / 32-bit OS
+sudo dpkg -i hometiles-linux_*_arm64.deb   # Pi Zero 2 W / 64-bit OS
 ```
 
-Works with `dpkg-deb` on Debian/Raspberry Pi OS and falls back to `ar` + `tar` on Fedora/other Linux hosts. Architecture (`armhf`, `arm64`, `amd64`) is auto-detected from the ELF binary (overridable via `--arch=`).
+*(If you already built a binary directly on a Raspberry Pi, you can package it with `./platform/linux/packaging/build-deb.sh --binary=build/linux-rpi/hometiles-linux`.)*
 
 ## Cross-Compilation Presets
 
