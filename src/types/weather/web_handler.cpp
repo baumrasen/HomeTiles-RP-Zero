@@ -13,7 +13,16 @@ void apply_weather_fields_from_request(WebServer& server, Tile& tile) {
   }
   normalizeWeatherSensors(tile);
   tile.sensor_unit = "";
+#if defined(DEVICE_LINUX_RPZ)
+  if (server.hasArg("weather_forecast_days")) {
+    const int days = server.arg("weather_forecast_days").toInt();
+    tile.sensor_decimals = (days >= 3 && days <= 6) ? static_cast<uint8_t>(days) : 0;
+  } else if (tile.sensor_decimals != 0 && (tile.sensor_decimals < 3 || tile.sensor_decimals > 6)) {
+    tile.sensor_decimals = 0xFF;
+  }
+#else
   tile.sensor_decimals = 0xFF;
+#endif
   tile.sensor_value_font = 0;
   uint8_t popup_mode = TILE_POPUP_OPEN_SHORT_PRESS;
   if (server.hasArg("popup_open_mode")) {

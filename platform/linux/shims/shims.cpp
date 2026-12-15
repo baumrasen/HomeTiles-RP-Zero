@@ -12,6 +12,7 @@
 #include <thread>
 
 LinuxSerial Serial;
+LinuxEspClass ESP;
 
 namespace {
 const auto kBootTime = std::chrono::steady_clock::now();

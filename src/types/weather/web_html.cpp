@@ -40,6 +40,19 @@ void append_weather_fields_html(String& html, const String& tab_id) {
   html += R"html(</option>
               </select>
 )html";
+#if defined(DEVICE_LINUX_RPZ)
+  html += R"html(              <label>Vorhersage-Ansicht (ab H&#246;he 2)</label>
+              <select id=")html";
+  html += tab_id;
+  html += R"html(_weather_forecast_days">
+                <option value="0">Standard (Horizontal)</option>
+                <option value="3">3 Tage (Vertikal)</option>
+                <option value="4">4 Tage (Vertikal)</option>
+                <option value="5" selected>5 Tage (Vertikal)</option>
+                <option value="6">6 Tage (Vertikal)</option>
+              </select>
+)html";
+#endif
   html += R"html(            </div>
 )html";
 }

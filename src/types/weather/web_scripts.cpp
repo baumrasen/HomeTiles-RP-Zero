@@ -166,5 +166,254 @@ void append_weather_scripts(String& html) {
 #else
   html += "    unitGap: '\\u2009',\n";
 #endif
-  html += "  });\n  </script>\n";
+  html += "  });\n";
+#if defined(DEVICE_LINUX_RPZ)
+  // On Linux, tall weather tiles (span_h >= 3) render the vertical detail
+  // layout (platform/linux/weather_detail_tile.cpp). Emit its CSS and hook
+  // applyWeatherPreview + load/saveWeatherFields so the Web Admin preview and
+  // editor stay 1:1 with the HDMI display.
+  html += R"js(
+  document.addEventListener('DOMContentLoaded', function() {
+    if (!document.getElementById('weather-detail-linux-style')) {
+      const st = document.createElement('style');
+      st.id = 'weather-detail-linux-style';
+      st.textContent = `
+        .weather-detail-linux {
+          position: absolute; inset: 0; display: flex; flex-direction: column;
+          padding: calc(14px * var(--radius-preview-scale, 0.5)) calc(18px * var(--radius-preview-scale, 0.5));
+          gap: calc(4px * var(--radius-preview-scale, 0.5));
+          box-sizing: border-box; pointer-events: none; overflow: hidden;
+        }
+        .weather-detail-linux-hdr {
+          display: flex; justify-content: space-between; align-items: center; gap: 6px; flex: 0 0 auto;
+        }
+        .weather-detail-linux-title {
+          font-size: calc(24px * var(--radius-preview-scale, 0.5)); font-weight: 500;
+          color: var(--tile-text, #fff); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .weather-detail-linux-now {
+          font-size: calc(20px * var(--radius-preview-scale, 0.5));
+          color: var(--tile-text-secondary, #a1a1aa); white-space: nowrap;
+        }
+        .weather-detail-linux-row {
+          flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; justify-content: space-between;
+          border-top: 1px solid rgba(255, 255, 255, 0.14);
+          padding: calc(4px * var(--radius-preview-scale, 0.5)) 0;
+        }
+        .weather-detail-linux-top, .weather-detail-linux-bot {
+          display: flex; justify-content: space-between; align-items: center; gap: 4px;
+        }
+        .weather-detail-linux-day, .weather-detail-linux-temp {
+          font-size: calc(22px * var(--radius-preview-scale, 0.5)); line-height: 1.15;
+          color: var(--tile-text, #fff); white-space: nowrap;
+        }
+        .weather-detail-linux-icons {
+          display: flex; justify-content: space-around; align-items: center;
+        }
+        .weather-detail-linux-ic {
+          width: calc(36px * var(--radius-preview-scale, 0.5));
+          height: calc(36px * var(--radius-preview-scale, 0.5));
+          display: inline-flex; align-items: center; justify-content: center;
+          font-size: calc(34px * var(--radius-preview-scale, 0.5)); line-height: 1;
+          color: var(--tile-text, #fff);
+        }
+        .weather-detail-linux-ic svg { width: 100%; height: 100%; display: block; }
+        .weather-detail-linux-rain {
+          font-size: calc(18px * var(--radius-preview-scale, 0.5)); line-height: 1.15;
+          color: #60a5fa; white-space: nowrap;
+        }
+        .weather-detail-linux-wind {
+          font-size: calc(18px * var(--radius-preview-scale, 0.5)); line-height: 1.15;
+          color: var(--tile-text-secondary, #a1a1aa); white-space: nowrap;
+          border-radius: 4px; padding: 1px 6px;
+        }
+        .weather-detail-linux-wind.strong {
+          background: #facc15; color: #111111; font-weight: 600;
+        }
+      `;
+      document.head.appendChild(st);
+    }
+
+    // Wire configurable forecast days (0=Standard, 3..6=Vertical, stored in tile.sensor_decimals).
+    function resolveDetailDays(rawDays, spanH) {
+      if (spanH < 2) return 0;
+      if (rawDays >= 3 && rawDays <= 6) return rawDays;
+      if (rawDays === 0) return 0;
+      return spanH >= 3 ? 5 : 0;
+    }
+    if (typeof window.loadWeatherFields === 'function') {
+      const origLoad = window.loadWeatherFields;
+      window.loadWeatherFields = function(tab, tile) {
+        origLoad(tab, tile);
+        const sel = document.getElementById(tab + '_weather_forecast_days');
+        if (sel) {
+          const d = Number(tile?.sensor_decimals);
+          const sh = Math.max(1, Number(tile?.span_h) || 1);
+          if (d >= 3 && d <= 6) sel.value = String(d);
+          else if (d === 0) sel.value = '0';
+          else sel.value = sh >= 3 ? '5' : '0';
+          if (!sel.dataset.linuxBound) {
+            sel.dataset.linuxBound = '1';
+            sel.addEventListener('change', function() {
+              if (typeof window.updateTilePreview === 'function') window.updateTilePreview(tab);
+              if (typeof window.updateDraft === 'function') window.updateDraft(tab);
+              if (typeof window.scheduleAutoSave === 'function') window.scheduleAutoSave(tab);
+            });
+          }
+        }
+      };
+    }
+    if (typeof window.saveWeatherFields === 'function') {
+      const origSave = window.saveWeatherFields;
+      window.saveWeatherFields = function(tab, formData) {
+        origSave(tab, formData);
+        const sel = document.getElementById(tab + '_weather_forecast_days');
+        if (sel && formData && typeof formData.append === 'function') {
+          formData.append('weather_forecast_days', sel.value || '0');
+        }
+      };
+    }
+
+    if (typeof window.applyWeatherPreview !== 'function') return;
+    const origApplyWeatherPreview = window.applyWeatherPreview;
+    const NIGHT_MAP = {
+      'weather-sunny': 'weather-night',
+      'weather-partly-cloudy': 'weather-night-partly-cloudy'
+    };
+    const COND_MAP = {
+      sunny: 'weather-sunny',
+      'clear-night': 'weather-night',
+      partlycloudy: 'weather-partly-cloudy',
+      cloudy: 'weather-cloudy',
+      rainy: 'weather-rainy',
+      pouring: 'weather-pouring',
+      lightning: 'weather-lightning-rainy',
+      'lightning-rainy': 'weather-lightning-rainy',
+      snowy: 'weather-snowy',
+      'snowy-rainy': 'weather-snowy',
+      fog: 'weather-fog',
+      windy: 'weather-windy',
+      'windy-variant': 'weather-windy',
+      hail: 'weather-hail'
+    };
+    function fmtDayHeading(iso, idx) {
+      if (idx === 0) return (typeof WEATHER_TODAY_LABEL === 'string' && WEATHER_TODAY_LABEL) ? WEATHER_TODAY_LABEL : 'Heute';
+      if (idx === 1) return 'Morgen';
+      if (typeof iso === 'string' && iso.length >= 10 && iso[4] === '-' && iso[7] === '-') {
+        return iso.slice(8, 10) + '.' + iso.slice(5, 7) + '.' + iso.slice(0, 4);
+      }
+      return '--';
+    }
+    function renderDetailIcon(name, colored) {
+      if (!name) return '';
+      if (colored && typeof WEATHER_ICONS === 'object' && WEATHER_ICONS[name] && typeof weatherIconSvg === 'function') {
+        return '<span class="weather-detail-linux-ic">' + weatherIconSvg(name, false) + '</span>';
+      }
+      return '<span class="weather-detail-linux-ic"><i class="mdi mdi-' + escapeHtml(name) + '"></i></span>';
+    }
+    window.applyWeatherPreview = function(el, state, tile, iconName, forcedColor) {
+      const spanH = Math.max(1, Number(tile?.span_h) || 1);
+      const existing = el ? el.querySelector(':scope > .weather-detail-linux') : null;
+      let tabPrefix = '';
+      if (el) {
+        if (el.id && el.id.indexOf('_tile_') > 0) tabPrefix = el.id.split('_tile_')[0];
+        else tabPrefix = el.closest('[data-tab]')?.dataset?.tab || '';
+      }
+      let rawDays = (tile && tile.sensor_decimals !== undefined) ? Number(tile.sensor_decimals) : 0xFF;
+      if (el && el.classList.contains('active') && tabPrefix) {
+        const sel = document.getElementById(tabPrefix + '_weather_forecast_days');
+        if (sel && sel.value !== '') rawDays = Number(sel.value);
+      }
+      const dayCount = resolveDetailDays(rawDays, spanH);
+      if (!el || dayCount < 3) {
+        if (existing) existing.remove();
+        if (el) {
+          el.querySelectorAll(':scope > .tile-icon, :scope > .tile-icon-disc, :scope > .tile-title')
+            .forEach(n => { n.style.display = ''; });
+        }
+        return origApplyWeatherPreview(el, state, tile, iconName, forcedColor);
+      }
+      el.querySelectorAll(':scope > .weather-preview-row, :scope > .weather-preview-day, ' +
+        ':scope > .weather-preview-icon, :scope > .weather-preview-temp-value, ' +
+        ':scope > .weather-preview-temp-unit, :scope > .weather-detail-linux').forEach(n => n.remove());
+      const titleNode = el.querySelector(':scope > .tile-title');
+      const liveTitleInput = (el.classList.contains('active') && tabPrefix)
+        ? document.getElementById(tabPrefix + '_tile_title') : null;
+      const title = (tile?.title && String(tile.title).trim()) ||
+        (liveTitleInput?.value && String(liveTitleInput.value).trim()) ||
+        (titleNode?.textContent && titleNode.textContent.trim()) || 'Wetter';
+      el.querySelectorAll(':scope > .tile-icon, :scope > .tile-icon-disc, :scope > .tile-title')
+        .forEach(n => { n.style.display = 'none'; });
+
+      const colored = Number(tile?.sensor_display_mode) !== 1;
+      const condLabel = state && state.condition && typeof weatherConditionLabel === 'function'
+        ? weatherConditionLabel(state.condition) : '';
+      const hasTemp = state && state.temperature !== null && state.temperature !== undefined && !Number.isNaN(Number(state.temperature));
+      const nowParts = [];
+      if (condLabel && condLabel !== '--') nowParts.push(condLabel);
+      if (hasTemp) nowParts.push(Number(state.temperature).toFixed(1) + (state.unit || '°C'));
+      const nowText = nowParts.length ? nowParts.join(' · ') : '--';
+
+      const fc = Array.isArray(state?.forecast) ? state.forecast.slice(0, dayCount) : [];
+      let rowsHtml = '';
+      for (let d = 0; d < dayCount; ++d) {
+        const entry = fc[d] || null;
+        const dt = entry ? String(entry.date_local || entry.datetime || '') : '';
+        const heading = fmtDayHeading(dt, d);
+        const hi = entry && entry.temperature != null ? Math.round(Number(entry.temperature)) : null;
+        const loRaw = entry ? (entry.templow ?? entry.temperature_low ?? entry.temp_low ?? entry.low) : null;
+        const lo = loRaw != null ? Math.round(Number(loRaw)) : null;
+        const tempStr = hi !== null && lo !== null ? ('T: ' + hi + '/' + lo + '°C')
+          : (hi !== null ? ('T: ' + hi + '°C') : 'T: --');
+
+        let dayIcon = entry && entry.icon ? String(entry.icon).replace(/^mdi:/, '') : '';
+        if (!dayIcon && entry && entry.condition) {
+          dayIcon = COND_MAP[String(entry.condition).toLowerCase()] || 'weather-cloudy';
+        }
+        if (!dayIcon) dayIcon = 'weather-cloudy';
+        let iconsHtml = '';
+        for (let q = 0; q < 4; ++q) {
+          const qIcon = (q === 3 && NIGHT_MAP[dayIcon]) ? NIGHT_MAP[dayIcon] : dayIcon;
+          iconsHtml += renderDetailIcon(qIcon, colored);
+        }
+
+        const prob = entry && entry.precipitation_probability != null ? Math.round(Number(entry.precipitation_probability)) : null;
+        const mm = entry && entry.precipitation != null ? Number(entry.precipitation).toFixed(1) : null;
+        const rainStr = (prob !== null && mm !== null) ? (prob + '% / ' + mm + ' mm')
+          : (mm !== null ? (mm + ' mm') : (prob !== null ? (prob + '%') : ''));
+
+        const windVal = entry && entry.wind_speed != null ? Math.round(Number(entry.wind_speed)) : null;
+        const bearing = entry && entry.wind_bearing ? String(entry.wind_bearing) : '';
+        const strong = windVal !== null && windVal >= 35;
+        const windStr = strong ? ('starker Wind ' + bearing).trim()
+          : (windVal !== null ? ((bearing ? bearing + ' ' : '') + windVal + ' km/h') : '');
+
+        rowsHtml += '<div class="weather-detail-linux-row">' +
+          '<div class="weather-detail-linux-top">' +
+            '<span class="weather-detail-linux-day">' + escapeHtml(heading) + '</span>' +
+            '<span class="weather-detail-linux-temp">' + escapeHtml(tempStr) + '</span>' +
+          '</div>' +
+          '<div class="weather-detail-linux-icons">' + iconsHtml + '</div>' +
+          '<div class="weather-detail-linux-bot">' +
+            '<span class="weather-detail-linux-rain">' + escapeHtml(rainStr) + '</span>' +
+            '<span class="weather-detail-linux-wind' + (strong ? ' strong' : '') + '">' + escapeHtml(windStr) + '</span>' +
+          '</div>' +
+        '</div>';
+      }
+
+      const detailHtml = '<div class="weather-detail-linux">' +
+        '<div class="weather-detail-linux-hdr">' +
+          '<span class="weather-detail-linux-title">' + escapeHtml(title) + '</span>' +
+          '<span class="weather-detail-linux-now">' + escapeHtml(nowText) + '</span>' +
+        '</div>' +
+        rowsHtml +
+      '</div>';
+      const handles = el.querySelector(':scope > .tile-resize-handle');
+      if (handles) handles.insertAdjacentHTML('beforebegin', detailHtml);
+      else el.insertAdjacentHTML('beforeend', detailHtml);
+    };
+  });
+  )js";
+#endif
+  html += "  </script>\n";
 }

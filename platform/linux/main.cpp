@@ -7,6 +7,8 @@
 #include <vector>
 
 #include <Arduino.h>
+#include <execinfo.h>
+#include <unistd.h>
 #include <lvgl.h>
 
 #include "bridge_worker.h"
@@ -15,6 +17,7 @@
 #include "link_pairing.h"
 #include "runtime_bridge.h"
 #include "runtime_config.h"
+#include "weather_detail_tile.h"
 #include "web_server_linux.h"
 
 #include "src/core/config/config_manager.h"
@@ -30,6 +33,7 @@
 #include "src/tiles/icons/mdi_icon_store.h"
 #include "src/tiles/icons/mdi_icons.h"
 #include "src/tiles/runtime/tile_icon_disc.h"
+#include "src/tiles/runtime/tile_icon_source.h"
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/types/clock/renderer.h"
 #include "src/types/empty/renderer.h"
@@ -42,6 +46,7 @@
 #include "src/types/weather/renderer.h"
 #include "src/ui/shared/ui_theme.h"
 #include "src/ui/startup/hometiles_logo.h"
+#include "src/web/server/web_admin.h"
 
 namespace {
 
@@ -49,7 +54,15 @@ using namespace hometiles_linux;
 
 std::atomic<bool> g_running{true};
 
-void handleSignal(int) {
+void handleSignal(int sig) {
+  if (sig == SIGSEGV || sig == SIGABRT || sig == SIGBUS) {
+    void* frames[32];
+    const int n = ::backtrace(frames, 32);
+    const char msg[] = "\n[Crash] Fatal signal received; backtrace:\n";
+    (void)::write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    ::backtrace_symbols_fd(frames, n, STDERR_FILENO);
+    ::_exit(128 + sig);
+  }
   g_running.store(false);
 }
 
@@ -122,13 +135,28 @@ void subscribeGridEntityTopics(BridgeWorker& bridge, const TileGridConfig& grid)
   }
 }
 
+void requestGridGraphHistories(BridgeWorker& bridge, const TileGridConfig& grid) {
+  std::vector<std::string> graph_entities;
+  collectGraphEntities(grid, graph_entities);
+  if (graph_entities.empty()) return;
+  const std::string req_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/history/request";
+  for (const auto& ent : graph_entities) {
+    const std::string payload =
+        "{\"entity_id\":\"" + ent + "\",\"hours\":24,\"period_minutes\":5,\"points\":288,\"stat\":\"mean\"}";
+    bridge.enqueuePublish(req_topic, payload, false);
+    std::printf("[TileGraph] History requested for %s\n", ent.c_str());
+  }
+}
+
 void subscribeGridAndBridgeTopics(BridgeWorker& bridge, const TileGridConfig& grid,
                                   bool announce, const LinkPairingManager* pairing = nullptr) {
   const std::string did = bridge.deviceId();
   const std::string cfg_base = "tab5_lvgl/config/" + did;
   bridge.enqueueSubscribe(cfg_base + "/bridge/apply");
   bridge.enqueueSubscribe(cfg_base + "/bridge/icons");
+  bridge.enqueueSubscribe(cfg_base + "/history/response");
   subscribeGridEntityTopics(bridge, grid);
+  requestGridGraphHistories(bridge, grid);
 
   if (announce) {
     const DeviceConfig cfg = configManager.getConfig();
@@ -265,7 +293,11 @@ lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
       obj = render_sensor_tile(parent, col, row, tile, index, GridType::TAB0);
       break;
     case TILE_WEATHER:
-      obj = render_weather_tile(parent, col, row, tile, index, GridType::TAB0);
+      if (hometiles_linux::shouldUseWeatherDetailLayout(tile)) {
+        obj = hometiles_linux::renderWeatherDetailTile(parent, col, row, tile, index);
+      } else {
+        obj = render_weather_tile(parent, col, row, tile, index, GridType::TAB0);
+      }
       break;
     case TILE_POWER_FLOW:
       obj = render_power_flow_tile(parent, col, row, tile, index, GridType::TAB0);
@@ -309,6 +341,7 @@ lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
                                 LV_PART_MAIN | LV_STATE_PRESSED);
     }
     tile_icon_disc::apply_tile_options(obj, 0, true);
+    tile_icon_source::refresh_card(obj, tile);
     disable_pressed_recolor(obj);
     tile_press::apply(obj);
     lv_obj_add_flag(obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -481,6 +514,7 @@ void buildScreen(AppState& app) {
   power_flow_shown(app.grid_container);
   if (app.bridge && app.bridge->isConnected() && !app.bridge->isPairMode()) {
     subscribeGridEntityTopics(*app.bridge, app.active_grid);
+    requestGridGraphHistories(*app.bridge, app.active_grid);
   }
 }
 
@@ -489,6 +523,9 @@ void buildScreen(AppState& app) {
 int main(int argc, char** argv) {
   std::signal(SIGINT, handleSignal);
   std::signal(SIGTERM, handleSignal);
+  std::signal(SIGSEGV, handleSignal);
+  std::signal(SIGABRT, handleSignal);
+  std::signal(SIGBUS, handleSignal);
 
   RuntimeConfig cfg;
   std::string cli_error;
@@ -555,18 +592,61 @@ int main(int argc, char** argv) {
   app.bridge = &bridge;
   app.theme_mode.store(has_config ? configManager.getConfig().theme : 0);
 
-  LinuxWebAdminServer web_admin;
   if (!cfg.smoke_test && cfg.http_port > 0) {
-    WebAdminCallbacks cbs;
-    cbs.on_theme_change = [&app](uint8_t mode) {
-      app.theme_mode.store(mode);
-      app.rebuild_pending.store(true);
+    WebAdminRuntimeHooks hooks;
+    hooks.on_grid_reload = [&app]() { app.rebuild_pending.store(true); };
+    hooks.on_folder_switch = [&app](uint16_t fid) {
+      app.pending_folder = fid;
+      app.folder_switch_pending = true;
     };
-    cbs.on_mqtt_reconfigure = [&bridge]() { bridge.requestReconnect(); };
-    cbs.on_grid_change = [&app]() { app.rebuild_pending.store(true); };
-    cbs.on_restart_requested = []() { g_running.store(false); };
-    if (web_admin.start(cfg.http_port, &cfg, &display, &touch, &bridge, std::move(cbs), &pairing)) {
-      app.web_port = web_admin.port();
+    hooks.on_mqtt_reconfigure = [&bridge]() { bridge.requestReconnect(); };
+    hooks.on_restart = []() { g_running.store(false); };
+    hooks.bridge = &bridge;
+    hooks.pairing = &pairing;
+    setWebAdminRuntimeHooks(std::move(hooks));
+
+    webAdminServer.server.setPort(cfg.http_port);
+    if (webAdminServer.start()) {
+      app.web_port = cfg.http_port;
+      webAdminServer.server.on("/api/pair/status", HTTP_GET, [&]() {
+        String out = "{\"paired\":";
+        out += pairing.hasKey() ? "true" : "false";
+        out += ",\"window_open\":";
+        out += pairing.isWindowOpen() ? "true" : "false";
+        out += ",\"phase\":\"";
+        out += pairing.phaseName();
+        out += "\",\"number\":\"";
+        out += pairing.pairingNumber().c_str();
+        out += "\",\"connected\":";
+        out += bridge.isConnected() ? "true" : "false";
+        out += ",\"link_mode\":";
+        out += bridge.isLinkMode() ? "true" : "false";
+        out += "}";
+        webAdminServer.server.send(200, "application/json", out);
+      });
+      webAdminServer.server.on("/api/pair/start", HTTP_POST, [&]() {
+        pairing.openWindow();
+        webAdminServer.server.send(200, "application/json", "{\"ok\":true,\"phase\":\"discoverable\"}");
+      });
+      webAdminServer.server.on("/api/pair/confirm", HTTP_POST, [&]() {
+        const bool ok = pairing.confirm(bridge);
+        webAdminServer.server.send(ok ? 200 : 409, "application/json",
+                                   ok ? "{\"ok\":true}" : "{\"ok\":false}");
+      });
+      webAdminServer.server.on("/api/display/language", HTTP_POST, [&]() {
+        const String lang = webAdminServer.server.arg("language");
+        if (lang.length() == 0 || lang.length() >= CONFIG_LANG_MAX) {
+          webAdminServer.server.send(400, "application/json", "{\"ok\":false}");
+          return;
+        }
+        DeviceConfig dcfg = configManager.getConfig();
+        std::snprintf(dcfg.language, sizeof(dcfg.language), "%s", lang.c_str());
+        dcfg.configured = true;
+        configManager.save(dcfg);
+        app.rebuild_pending.store(true);
+        webAdminServer.server.send(200, "application/json",
+                                   String("{\"ok\":true,\"language\":\"") + lang + "\"}");
+      });
     }
   }
 
@@ -613,8 +693,13 @@ int main(int argc, char** argv) {
 
     const std::string apply_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/bridge/apply";
     const std::string icons_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/bridge/icons";
+    const std::string hist_resp_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/history/response";
     bridge.drainInbound([&](const InboundBridgeMessage& msg) {
       if (pairing.handleInboundMessage(msg.topic, msg.payload, bridge)) {
+        return;
+      }
+      if (msg.topic == hist_resp_topic) {
+        applyHistoryResponse(msg.payload);
         return;
       }
       if (msg.topic == apply_topic) {
@@ -647,6 +732,9 @@ int main(int argc, char** argv) {
       std::printf("[Bridge/In] %s (%zu bytes)\n", msg.topic.c_str(), msg.payload.size());
     });
 
+    if (webAdminServer.isRunning()) {
+      webAdminServer.handle();
+    }
     pairing.service(bridge);
     process_power_flow_updates();
 
@@ -686,7 +774,7 @@ int main(int argc, char** argv) {
     std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
   }
 
-  web_admin.stop();
+  webAdminServer.stop();
   bridge.stop();
   touch.shutdown();
   display.shutdown();

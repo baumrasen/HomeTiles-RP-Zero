@@ -111,20 +111,33 @@ else()
   set(ARDUINOJSON_INCLUDE_DIR "${arduinojson_SOURCE_DIR}/src")
 endif()
 
-# HomeTiles UI fonts, MDI icon fonts, weather icon fonts, and glyph cache.
+# HomeTiles UI fonts, full 7,447-icon MDI fonts, weather icon fonts, and glyph cache.
 file(GLOB HOMETILES_FONT_SOURCES "${HOMETILES_REPO_ROOT}/src/fonts/*.c")
+list(FILTER HOMETILES_FONT_SOURCES EXCLUDE REGEX "mdi_icons_(32|40|48)\\.c$")
+list(APPEND HOMETILES_FONT_SOURCES
+  "${HOMETILES_REPO_ROOT}/tools/mdi-fonts/mdi_icons_32.c"
+  "${HOMETILES_REPO_ROOT}/tools/mdi-fonts/mdi_icons_40.c"
+  "${HOMETILES_REPO_ROOT}/tools/mdi-fonts/mdi_icons_48.c"
+)
+file(GLOB_RECURSE HOMETILES_TYPE_WEB_SOURCES
+  "${HOMETILES_REPO_ROOT}/src/types/*/web_*.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/*/web.cpp"
+)
 
 # Phase 2, 3 & 4: Linux shims + HomeTiles core, shared UI, tile renderers, networking, crypto, Web Admin.
 add_library(hometiles_linux_core STATIC
   runtime_config.cpp
   runtime_bridge.cpp
+  weather_detail_tile.cpp
   link_pairing.cpp
   bridge_worker.cpp
   web_server_linux.cpp
+  web_admin_linux_stubs.cpp
   drivers/display_backend.cpp
   drivers/input_evdev.cpp
   shims/shims.cpp
   shims/network_shims.cpp
+  shims/web_server_shim.cpp
   shims/x25519_linux.cpp
   "${HOMETILES_REPO_ROOT}/src/devices/device.cpp"
   "${HOMETILES_REPO_ROOT}/src/devices/linux_rpz/device_linux_rpz.cpp"
@@ -142,7 +155,6 @@ add_library(hometiles_linux_core STATIC
   "${HOMETILES_REPO_ROOT}/src/tiles/config/new_panel_tiles.cpp"
   "${HOMETILES_REPO_ROOT}/src/tiles/icons/mdi_icons.cpp"
   "${HOMETILES_REPO_ROOT}/src/tiles/icons/mdi_icon_cache.cpp"
-  "${HOMETILES_REPO_ROOT}/src/tiles/icons/mdi_icon_store.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/shared/area_join.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/shared/card_cover.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/shared/kept_shadow.cpp"
@@ -161,6 +173,23 @@ add_library(hometiles_linux_core STATIC
   "${HOMETILES_REPO_ROOT}/src/types/weather/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/power_flow/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/energy/renderer.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/types_registry.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/web_admin.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/web_admin_utils.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/assets/web_admin_assets.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/assets/web_admin_fonts.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/auth/web_admin_auth.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_auth_handlers.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_handler_utils.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_handlers.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_tiles.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/render/tile_icon_colors_html.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/render/web_admin_html.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/render/web_admin_scripts.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/render/web_admin_security_html.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/render/web_admin_styles.cpp"
+  ${HOMETILES_TYPE_WEB_SOURCES}
+  "${HOMETILES_REPO_ROOT}/src/ui/screensaver/screensaver_places.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/startup/hometiles_logo.cpp"
   ${HOMETILES_FONT_SOURCES}
 )

@@ -37,6 +37,11 @@
 #define LV_DRAW_SW_DRAW_UNIT_CNT 1
 #define LV_DRAW_SW_COMPLEX 1
 
+/* Image cache & decoder (required for A8 graph and gauge/look masks) */
+#define LV_CACHE_DEF_SIZE (4 * 1024 * 1024U)
+#define LV_IMAGE_HEADER_CACHE_DEF_CNT 32
+#define LV_BIN_DECODER_RAM_LOAD 1
+
 /* Logging */
 #define LV_USE_LOG 1
 #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN

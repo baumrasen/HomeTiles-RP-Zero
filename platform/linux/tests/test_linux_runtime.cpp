@@ -11,6 +11,7 @@
 #include "drivers/input_evdev.h"
 #include "runtime_bridge.h"
 #include "runtime_config.h"
+#include "weather_detail_tile.h"
 #include "web_server_linux.h"
 
 #include <lvgl.h>
@@ -295,12 +296,35 @@ void testDashboardRenderersAndStateUpdates() {
   assert(render_power_flow_tile(scr, 0, 1, grid.tiles[2], 2, GridType::TAB0) != nullptr);
   assert(render_energy_tile(scr, 5, 0, grid.tiles[3], 3, GridType::TAB0) != nullptr);
 
+  // Tall weather tile (span_h >= 3) uses the vertical 5-day detail renderer.
+  grid.tiles[4].type = TILE_WEATHER;
+  grid.tiles[4].col = 5;
+  grid.tiles[4].row = 1;
+  grid.tiles[4].span_w = 2;
+  grid.tiles[4].span_h = 3;
+  grid.tiles[4].title = "Geisa Detail";
+  grid.tiles[4].sensor_entity = "weather.wetter_geisa";
+  assert(renderWeatherDetailTile(scr, 5, 1, grid.tiles[4], 4) != nullptr);
+  assert(hasWeatherDetailSlot(4));
+
   applySensorStateUpdate("sensor.eta_heizung_puffer_2_warmwasser", "67.94");
   applySensorStateUpdate("sensor.verbrauch_leistung", "751");
   applyWeatherStateUpdate(
       "weather.wetter_geisa",
-      "{\"state\":\"rainy\",\"temperature\":3.8,\"units\":{\"temperature\":\"°C\"},"
-      "\"forecast\":[{\"datetime\":\"2026-12-13\",\"condition\":\"rainy\",\"temperature\":4,\"templow\":1}]}");
+      "{\"state\":\"rainy\",\"temperature\":3.8,\"wind_speed\":12.3,\"wind_bearing\":\"S\","
+      "\"units\":{\"temperature\":\"°C\"},"
+      "\"forecast\":["
+      "{\"datetime\":\"2026-12-14T00:00:00Z\",\"condition\":\"rainy\",\"temperature\":7,\"templow\":6,"
+      "\"precipitation\":6.1,\"precipitation_probability\":null,\"wind_speed\":14.8,\"wind_bearing\":\"SW\"},"
+      "{\"datetime\":\"2026-12-15T00:00:00Z\",\"condition\":\"rainy\",\"temperature\":9,\"templow\":7,"
+      "\"precipitation\":0.7,\"wind_speed\":38.0,\"wind_bearing\":\"S\"}"
+      "],"
+      "\"hourly\":["
+      "{\"d\":\"2026-12-14\",\"h\":6,\"c\":\"rainy\",\"p\":1.2},"
+      "{\"d\":\"2026-12-14\",\"h\":12,\"c\":\"cloudy\",\"p\":0.0},"
+      "{\"d\":\"2026-12-14\",\"h\":18,\"c\":\"partlycloudy\",\"p\":0.0},"
+      "{\"d\":\"2026-12-14\",\"h\":22,\"c\":\"partlycloudy\",\"p\":0.0}"
+      "]}");
   process_power_flow_updates();
   lv_timer_handler();
 

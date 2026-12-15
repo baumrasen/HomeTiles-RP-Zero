@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <freertos/FreeRTOS.h>
 #include <string>
 
 #ifndef PROGMEM
@@ -64,9 +65,11 @@ using boolean = bool;
 #define PI 3.14159265358979323846
 #endif
 
-template <typename T>
-inline T constrain(T x, T a, T b) {
-  return x < a ? a : (x > b ? b : x);
+template <typename T, typename A, typename B>
+inline T constrain(T x, A a, B b) {
+  const T lo = static_cast<T>(a);
+  const T hi = static_cast<T>(b);
+  return x < lo ? lo : (x > hi ? hi : x);
 }
 
 using std::max;
@@ -88,8 +91,10 @@ class String {
       : data_(formatUint(static_cast<unsigned long long>(v), base)) {}
   explicit String(long long v, int base = 10) : data_(formatInt(v, base)) {}
   explicit String(unsigned long long v, int base = 10) : data_(formatUint(v, base)) {}
-  explicit String(float v, unsigned int decimals = 2) : data_(formatFloat(v, decimals)) {}
-  explicit String(double v, unsigned int decimals = 2) : data_(formatFloat(v, decimals)) {}
+  explicit String(float v, int decimals = 2)
+      : data_(formatFloat(v, decimals < 0 ? 0u : static_cast<unsigned int>(decimals))) {}
+  explicit String(double v, int decimals = 2)
+      : data_(formatFloat(v, decimals < 0 ? 0u : static_cast<unsigned int>(decimals))) {}
 
   const char* c_str() const { return data_.c_str(); }
   void toCharArray(char* buf, size_t bufsize, size_t index = 0) const {
@@ -262,6 +267,9 @@ class String {
     for (char& c : data_) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
   }
 
+  int compareTo(const String& s) const { return data_.compare(s.data_); }
+  int compareTo(const char* s) const { return data_.compare(s ? s : ""); }
+
   void replace(const String& find, const String& rep) {
     if (find.isEmpty()) return;
     size_t pos = 0;
@@ -394,3 +402,20 @@ inline bool getLocalTime(struct tm* info, uint32_t = 5000) {
   const std::time_t now = std::time(nullptr);
   return localtime_r(&now, info) != nullptr;
 }
+
+class LinuxEspClass {
+ public:
+  uint32_t getFreeHeap() const { return 64U * 1024U * 1024U; }
+  uint32_t getHeapSize() const { return 128U * 1024U * 1024U; }
+  uint32_t getMinFreeHeap() const { return 32U * 1024U * 1024U; }
+  uint32_t getMaxAllocHeap() const { return 32U * 1024U * 1024U; }
+  uint32_t getFreePsram() const { return 0; }
+  uint32_t getPsramSize() const { return 0; }
+  uint32_t getCpuFreqMHz() const { return 1000; }
+  uint32_t getSketchSize() const { return 0; }
+  uint32_t getFreeSketchSpace() const { return 0; }
+  const char* getChipModel() const { return "Linux-RPZ"; }
+  void restart() const {}
+};
+
+extern LinuxEspClass ESP;
