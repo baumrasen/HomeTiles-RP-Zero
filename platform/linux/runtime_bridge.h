@@ -14,6 +14,7 @@ namespace hometiles_linux {
 void setFolderSwitchCallback(std::function<void(uint16_t folder_id)> cb);
 void setSettingsAccessCallback(std::function<void()> cb);
 void setBridgePublishCallback(std::function<void(const std::string& topic, const std::string& payload)> cb);
+void setBridgeSubscribeCallback(std::function<void(const std::string& topic)> cb);
 
 // Reset per-slot widget bindings before rebuilding the active folder grid.
 void resetTileWidgetSlots(const TileGridConfig* active_grid);

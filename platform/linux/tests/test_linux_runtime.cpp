@@ -19,8 +19,11 @@
 #include "src/network/mqtt/mqtt_handlers.h"
 #include "src/network/mqtt/mqtt_topics.h"
 #include "src/types/binary_sensor/renderer.h"
+#include "src/types/camera/renderer.h"
 #include "src/types/climate/renderer.h"
 #include "src/types/cover/renderer.h"
+#include "src/types/device/device_control.h"
+#include "src/types/device/device_tile.h"
 #include "src/types/energy/renderer.h"
 #include "src/types/media/renderer.h"
 #include "src/types/power_flow/flow_updates.h"
@@ -28,6 +31,7 @@
 #include "src/types/scene/renderer.h"
 #include "src/types/sensor/renderer.h"
 #include "src/types/switch/renderer.h"
+#include "src/types/vacuum/vacuum_tile.h"
 #include "src/types/value/value_control.h"
 #include "src/types/weather/renderer.h"
 #include "src/ui/popups/climate/climate_popup.h"
@@ -468,6 +472,39 @@ void testDashboardRenderersAndStateUpdates() {
   applySensorStateUpdate("sensor.eta_heizung_puffer_fuhler_1", "82.0");
   assert(tile_icon_source::rule_color(rule_tile, rule_rgb));
   assert(rule_rgb == 0xEF4444u);
+
+  // Exercise Lock, Fan, Vacuum, and Camera tile renderers + detail queue.
+  grid.tiles[12].type = TILE_LOCK;
+  grid.tiles[12].col = 0; grid.tiles[12].row = 2; grid.tiles[12].span_w = 1; grid.tiles[12].span_h = 1;
+  grid.tiles[12].title = "Haustür";
+  grid.tiles[12].sensor_entity = "lock.haustuer";
+
+  grid.tiles[13].type = TILE_FAN;
+  grid.tiles[13].col = 1; grid.tiles[13].row = 2; grid.tiles[13].span_w = 1; grid.tiles[13].span_h = 1;
+  grid.tiles[13].title = "Lüfter";
+  grid.tiles[13].sensor_entity = "fan.bad";
+
+  grid.tiles[14].type = TILE_VACUUM;
+  grid.tiles[14].col = 2; grid.tiles[14].row = 2; grid.tiles[14].span_w = 1; grid.tiles[14].span_h = 1;
+  grid.tiles[14].title = "Sauger";
+  grid.tiles[14].sensor_entity = "vacuum.roborock";
+
+  grid.tiles[15].type = TILE_CAMERA;
+  grid.tiles[15].col = 3; grid.tiles[15].row = 2; grid.tiles[15].span_w = 1; grid.tiles[15].span_h = 1;
+  grid.tiles[15].title = "Hof";
+  grid.tiles[15].sensor_entity = "camera.hof";
+
+  assert(render_device_tile(scr, 0, 2, grid.tiles[12], 12, GridType::TAB0) != nullptr);
+  assert(render_device_tile(scr, 1, 2, grid.tiles[13], 13, GridType::TAB0) != nullptr);
+  assert(render_vacuum_tile(scr, 2, 2, grid.tiles[14], 14, GridType::TAB0) != nullptr);
+  assert(render_camera_tile(scr, 3, 2, grid.tiles[15], 15, GridType::TAB0) != nullptr);
+
+  const char* lock_detail = "{\"state\":\"locked\",\"available\":true,\"supported_features\":1}";
+  device_control::queue_detail("lock.haustuer", lock_detail, std::strlen(lock_detail));
+  const char* vac_detail = "{\"state\":\"docked\",\"available\":true,\"battery_level\":92,\"supported_features\":14204}";
+  device_control::queue_detail("vacuum.roborock", vac_detail, std::strlen(vac_detail));
+  device_control::process(4);
+  lv_timer_handler();
 
   display.shutdown();
   lv_deinit();

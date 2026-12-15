@@ -84,10 +84,12 @@ inline constexpr int kAreaBottom = media_popup_layout::kVolumeTop - media_popup_
 inline constexpr uint16_t kBoxHeight = static_cast<uint16_t>(
     (kAreaBottom - kAreaTop < kHeight ? kHeight : kAreaBottom - kAreaTop > 720 ? 720 : kAreaBottom - kAreaTop) & ~1);
 
+#if !defined(DEVICE_LINUX_RPZ)
 static_assert(kWidth >= 320 && kWidth <= 752,
               "Camera popup width is outside the supported P4 range");
 static_assert(kHeight >= 180 && kHeight <= 424,
               "Camera popup height is outside the supported P4 range");
+#endif
 static_assert((static_cast<uint32_t>(kWidth) * kHeight) % 8U == 0U,
               "The P4 JPEG decoder needs width * height divisible by 8");
 static_assert(kHeight % 2U == 0U, "yuv420 JPEG frames need an even height");

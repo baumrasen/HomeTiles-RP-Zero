@@ -26,6 +26,7 @@
 #include "src/devices/device.h"
 #include "src/devices/linux_rpz/device_linux_rpz.h"
 #include "src/fonts/ui_fonts.h"
+#include "src/network/bridge/bridge_images.h"
 #include "src/network/bridge/ha_bridge_config.h"
 #include "src/network/mqtt/mqtt_handlers.h"
 #include "src/network/mqtt/mqtt_topics.h"
@@ -36,13 +37,18 @@
 #include "src/tiles/icons/mdi_icons.h"
 #include "src/tiles/runtime/tile_icon_disc.h"
 #include "src/tiles/runtime/tile_icon_source.h"
+#include "src/tiles/runtime/tile_renderer_fonts.h"
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/types/binary_sensor/renderer.h"
 #include "src/types/calendar/calendar_store.h"
 #include "src/types/calendar/calendar_tile.h"
+#include "src/types/camera/picture.h"
+#include "src/types/camera/renderer.h"
 #include "src/types/climate/renderer.h"
 #include "src/types/clock/renderer.h"
 #include "src/types/cover/renderer.h"
+#include "src/types/device/device_control.h"
+#include "src/types/device/device_tile.h"
 #include "src/types/empty/renderer.h"
 #include "src/types/energy/renderer.h"
 #include "src/types/media/renderer.h"
@@ -53,17 +59,24 @@
 #include "src/types/sensor/renderer.h"
 #include "src/types/switch/renderer.h"
 #include "src/types/text/renderer.h"
+#include "src/types/vacuum/vacuum_control.h"
+#include "src/types/vacuum/vacuum_map.h"
+#include "src/types/vacuum/vacuum_tile.h"
 #include "src/types/value/value_control.h"
 #include "src/types/weather/renderer.h"
 #include "src/ui/popups/calendar/calendar_popup.h"
+#include "src/ui/popups/camera/camera_popup.h"
 #include "src/ui/popups/climate/climate_popup.h"
 #include "src/ui/popups/cover/cover_popup.h"
+#include "src/ui/popups/device/device_popup.h"
 #include "src/ui/popups/energy/energy_popup.h"
 #include "src/ui/popups/light/light_popup.h"
 #include "src/ui/popups/media/media_browse.h"
 #include "src/ui/popups/media/media_popup.h"
+#include "src/ui/popups/pin/pin_popup.h"
 #include "src/ui/popups/popup_open.h"
 #include "src/ui/popups/sensor/sensor_popup.h"
+#include "src/ui/popups/vacuum/vacuum_popup.h"
 #include "src/ui/popups/weather/weather_popup.h"
 #include "src/ui/shared/ui_theme.h"
 #include "src/ui/startup/hometiles_logo.h"
@@ -161,6 +174,14 @@ void subscribeGridEntityTopics(BridgeWorker& bridge, const TileGridConfig& grid)
   }
   for (const auto& ent : media_entities) {
     bridge.enqueueSubscribe(buildStatestreamTopic(ent, "state_fast"));
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, bridge_images::coverSuffix()));
+  }
+  for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
+    const Tile& t = grid.tiles[i];
+    if ((t.type == TILE_LOCK || t.type == TILE_ALARM || t.type == TILE_FAN || t.type == TILE_VACUUM) &&
+        t.sensor_entity.length()) {
+      bridge.enqueueSubscribe(buildStatestreamTopic(std::string(t.sensor_entity.c_str()), "detail"));
+    }
   }
   // Subscribe to calendar events for both active Calendar tiles and all Bridge-offered calendars.
   std::vector<std::string> calendar_entities;
@@ -218,6 +239,9 @@ void subscribeGridAndBridgeTopics(BridgeWorker& bridge, const TileGridConfig& gr
     bridge.enqueueSubscribe(dev_base + "/stat/value");
     bridge.enqueueSubscribe(dev_base + "/stat/media");
     bridge.enqueueSubscribe(dev_base + "/stat/media/catalog");
+    bridge.enqueueSubscribe(dev_base + "/stat/lock");
+    bridge.enqueueSubscribe(dev_base + "/stat/alarm");
+    bridge.enqueueSubscribe(dev_base + "/stat/camera");
   }
   subscribeGridEntityTopics(bridge, grid);
   requestGridGraphHistories(bridge, grid);
@@ -379,6 +403,17 @@ lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
     case TILE_MEDIA:
       obj = render_media_tile(parent, col, row, tile, index, GridType::TAB0);
       break;
+    case TILE_LOCK:
+    case TILE_ALARM:
+    case TILE_FAN:
+      obj = render_device_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_VACUUM:
+      obj = render_vacuum_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_CAMERA:
+      obj = render_camera_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
     case TILE_WEATHER:
       if (hometiles_linux::shouldUseWeatherDetailLayout(tile)) {
         obj = hometiles_linux::renderWeatherDetailTile(parent, col, row, tile, index);
@@ -448,6 +483,10 @@ void buildScreen(AppState& app) {
   hide_climate_popup();
   hide_cover_popup();
   hide_media_popup();
+  hide_device_popup();
+  hide_vacuum_popup();
+  hide_camera_popup();
+  hide_pin_popup();
 
   lv_obj_t* scr = lv_screen_active();
   lv_obj_clean(scr);
@@ -485,33 +524,20 @@ void buildScreen(AppState& app) {
                                   ? String(folder_entry->name)
                                   : String("Folder ") + String(app.active_folder));
 
-  char head_title[160];
-  std::snprintf(head_title, sizeof(head_title), "%s  |  HomeTiles %s  (%ux%u, %ux%u grid)",
-                folder_name.c_str(), FW_VERSION,
-                static_cast<unsigned>(app.display->logicalWidth()),
-                static_cast<unsigned>(app.display->logicalHeight()),
-                static_cast<unsigned>(grid.cols), static_cast<unsigned>(grid.rows));
   lv_obj_t* title_lbl = lv_label_create(app.head_bar);
-  lv_label_set_text(title_lbl, head_title);
+  lv_label_set_text(title_lbl, folder_name.c_str());
   lv_obj_set_style_text_color(title_lbl, lv_color_hex(ui_theme::text()), 0);
-  lv_obj_set_style_text_font(title_lbl, &ui_font_24, 0);
-  lv_obj_align(title_lbl, LV_ALIGN_LEFT_MID, 64, -10);
+  lv_obj_set_style_text_font(title_lbl, &ui_font_28, 0);
+  lv_obj_align(title_lbl, LV_ALIGN_LEFT_MID, 64, 0);
 
-  char sub_buf[256];
-  std::snprintf(sub_buf, sizeof(sub_buf),
-                "%s (%u cores)  |  %s  |  backend=%s  |  web=:%u  |  %s",
-                app.cfg->board_model.c_str(), app.cfg->cpu_cores,
-                app.cfg->effective_mode == RenderMode::Native1080p ? "Option B 1080p" : "Option A 720p",
-                backendName(app.display->activeBackend()),
-                static_cast<unsigned>(app.web_port),
-                app.bridge ? app.bridge->statusText().c_str() : "Offline");
   app.status_label = lv_label_create(app.head_bar);
-  lv_label_set_text(app.status_label, sub_buf);
+  lv_label_set_text(app.status_label, "");
   lv_obj_set_style_text_color(app.status_label, lv_color_hex(ui_theme::text_secondary()), 0);
   lv_obj_set_style_text_font(app.status_label, &ui_font_16, 0);
-  lv_obj_align(app.status_label, LV_ALIGN_LEFT_MID, 64, 16);
+  lv_obj_align(app.status_label, LV_ALIGN_LEFT_MID, 64, 22);
+  lv_obj_add_flag(app.status_label, LV_OBJ_FLAG_HIDDEN);
 
-  // Right-side quick controls in head bar (Home button if in subfolder, Theme toggle, 1080p/720p toggle).
+  // Right-side page navigation pills and theme toggle.
   lv_obj_t* controls = lv_obj_create(app.head_bar);
   lv_obj_set_size(controls, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
   lv_obj_set_style_bg_opa(controls, LV_OPA_TRANSP, 0);
@@ -558,25 +584,19 @@ void buildScreen(AppState& app) {
   lv_obj_t* theme_btn = lv_button_create(controls);
   lv_obj_set_style_bg_color(theme_btn, lv_color_hex(0x3A3A3C), 0);
   lv_obj_set_style_radius(theme_btn, 14, 0);
-  lv_obj_set_style_pad_hor(theme_btn, 16, 0);
+  lv_obj_set_style_pad_hor(theme_btn, 14, 0);
   lv_obj_set_style_pad_ver(theme_btn, 10, 0);
   lv_obj_add_event_cb(theme_btn, onToggleThemeClicked, LV_EVENT_CLICKED, &app);
   lv_obj_t* theme_lbl = lv_label_create(theme_btn);
-  lv_label_set_text(theme_lbl, app.theme_mode.load() == 0 ? "Light" : "Dark");
-  lv_obj_set_style_text_font(theme_lbl, &ui_font_20, 0);
+  const String theme_icon = getMdiChar(app.theme_mode.load() == 0 ? "weather-sunny" : "weather-night");
+  if (theme_icon.length()) {
+    lv_label_set_text(theme_lbl, theme_icon.c_str());
+    lv_obj_set_style_text_font(theme_lbl, FONT_MDI_ICONS, 0);
+  } else {
+    lv_label_set_text(theme_lbl, app.theme_mode.load() == 0 ? "Light" : "Dark");
+    lv_obj_set_style_text_font(theme_lbl, &ui_font_20, 0);
+  }
   lv_obj_set_style_text_color(theme_lbl, lv_color_hex(0xFFFFFF), 0);
-
-  lv_obj_t* mode_btn = lv_button_create(controls);
-  lv_obj_set_style_bg_color(mode_btn, lv_color_hex(0x2B7FFF), 0);
-  lv_obj_set_style_radius(mode_btn, 14, 0);
-  lv_obj_set_style_pad_hor(mode_btn, 16, 0);
-  lv_obj_set_style_pad_ver(mode_btn, 10, 0);
-  lv_obj_add_event_cb(mode_btn, onToggleModeClicked, LV_EVENT_CLICKED, &app);
-  lv_obj_t* mode_lbl = lv_label_create(mode_btn);
-  lv_label_set_text(mode_lbl,
-                    app.cfg->effective_mode == RenderMode::Native1080p ? "720p" : "1080p");
-  lv_obj_set_style_text_font(mode_lbl, &ui_font_20, 0);
-  lv_obj_set_style_text_color(mode_lbl, lv_color_hex(0xFFFFFF), 0);
 
   // LVGL Grid container matching HomeTiles grid_layout geometry.
   app.col_dsc.assign(grid.cols + 1, LV_GRID_TEMPLATE_LAST);
@@ -773,6 +793,11 @@ int main(int argc, char** argv) {
       bridge.enqueuePublish(topic, payload, false);
     }
   });
+  setBridgeSubscribeCallback([&](const std::string& topic) {
+    if (!cfg.smoke_test) {
+      bridge.enqueueSubscribe(topic);
+    }
+  });
 
   lv_obj_add_event_cb(lv_screen_active(), onScreenGesture, LV_EVENT_GESTURE, &app);
   buildScreen(app);
@@ -833,6 +858,12 @@ int main(int argc, char** argv) {
       if (editable_handle_ack(msg.topic.c_str(), msg.payload.c_str(), msg.payload.size())) {
         return;
       }
+      if (bridge_images::handleMqttMessage(
+              msg.topic.c_str(),
+              reinterpret_cast<const uint8_t*>(msg.payload.data()),
+              msg.payload.size())) {
+        return;
+      }
       const std::string dev_base(mqttTopics.deviceBase().c_str());
       if (!dev_base.empty()) {
         if (msg.topic == dev_base + "/stat/media/catalog") {
@@ -841,6 +872,18 @@ int main(int argc, char** argv) {
         }
         if (msg.topic == dev_base + "/stat/media") {
           media_browse_handle_status_message(msg.payload.c_str(), msg.payload.size());
+          return;
+        }
+        if (msg.topic == dev_base + "/stat/lock") {
+          device_control::queue_result(TILE_LOCK, msg.payload.c_str(), msg.payload.size());
+          return;
+        }
+        if (msg.topic == dev_base + "/stat/alarm") {
+          device_control::queue_result(TILE_ALARM, msg.payload.c_str(), msg.payload.size());
+          return;
+        }
+        if (msg.topic == dev_base + "/stat/camera") {
+          camera_popup_handle_mqtt_status(msg.payload.c_str());
           return;
         }
       }
@@ -853,6 +896,8 @@ int main(int argc, char** argv) {
           applySensorStateUpdate(entity_id, msg.payload);
         } else if (suffix == "control") {
           applyEditableControlUpdate(entity_id, msg.payload);
+        } else if (suffix == "detail") {
+          device_control::queue_detail(String(entity_id.c_str()), msg.payload.c_str(), msg.payload.size());
         } else if (suffix == "events") {
           calendar_store::queue(String(entity_id.c_str()), msg.payload.c_str(), msg.payload.size());
         }
@@ -873,27 +918,28 @@ int main(int argc, char** argv) {
     process_binary_sensor_update_queue(4);
     process_cover_update_queue(4);
     process_editable_updates(4);
+    device_control::process(4);
+    process_camera_popup();
     calendar_store::process(4);
 
     if (app.status_label) {
-      std::string status_now = bridge.statusText();
+      std::string banner;
       const std::string code = pairing.pairingNumber();
       if (!code.empty()) {
-        status_now = "PAIR CODE: " + code + "  |  " + status_now;
+        banner = "PAIR CODE: " + code;
       } else if (pairing.isWindowOpen()) {
-        status_now = "PAIRING OPEN (120s)  |  " + status_now;
+        banner = "PAIRING OPEN (120s)";
+      } else if (!bridge.isConnected()) {
+        banner = bridge.statusText();
       }
-      if (status_now != last_status_shown) {
-        last_status_shown = status_now;
-        char sub_buf[256];
-        std::snprintf(sub_buf, sizeof(sub_buf),
-                      "%s (%u cores)  |  %s  |  backend=%s  |  web=:%u  |  %s",
-                      app.cfg->board_model.c_str(), app.cfg->cpu_cores,
-                      app.cfg->effective_mode == RenderMode::Native1080p ? "Option B 1080p" : "Option A 720p",
-                      backendName(app.display->activeBackend()),
-                      static_cast<unsigned>(app.web_port),
-                      status_now.c_str());
-        lv_label_set_text(app.status_label, sub_buf);
+      if (banner != last_status_shown) {
+        last_status_shown = banner;
+        lv_label_set_text(app.status_label, banner.c_str());
+        if (banner.empty()) {
+          lv_obj_add_flag(app.status_label, LV_OBJ_FLAG_HIDDEN);
+        } else {
+          lv_obj_clear_flag(app.status_label, LV_OBJ_FLAG_HIDDEN);
+        }
       }
     }
 

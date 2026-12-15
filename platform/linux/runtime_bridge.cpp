@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <libs/tjpgd/tjpgd.h>
 #include <lvgl.h>
 #include <sys/time.h>
 #include <algorithm>
@@ -15,13 +16,17 @@
 
 #include "src/audio/speaker.h"
 #include "src/core/config/config_manager.h"
+#include "src/core/display/display_manager.h"
 #include "src/core/i18n/i18n.h"
 #include "src/core/power/battery_state.h"
 #include "src/core/power/power_manager.h"
 #include "src/io/hardware_io.h"
+#include "src/network/bridge/bridge_images.h"
 #include "src/network/bridge/ha_bridge_config.h"
 #include "src/network/mqtt/mqtt_topics.h"
 #include "src/network/network_manager.h"
+#include "src/network/secure/command_channel.h"
+#include "src/video/camera_stream.h"
 #include "src/tiles/config/tile_config.h"
 #include "src/tiles/config/tile_icon_colors.h"
 #include "src/tiles/config/tile_tint.h"
@@ -72,6 +77,8 @@ namespace {
 std::function<void(uint16_t)> g_folder_switch_cb;
 std::function<void()> g_settings_access_cb;
 std::function<void(const std::string&, const std::string&)> g_bridge_publish_cb;
+std::function<void(const std::string&)> g_bridge_subscribe_cb;
+uint32_t g_last_media_cmd_ms = 0;
 
 std::vector<SensorTileWidgets> g_linux_tab0_sensors(TILES_PER_GRID);
 std::vector<WeatherTileWidgets> g_linux_tab0_weather(TILES_PER_GRID);
@@ -493,6 +500,10 @@ void setSettingsAccessCallback(std::function<void()> cb) {
 
 void setBridgePublishCallback(std::function<void(const std::string& topic, const std::string& payload)> cb) {
   g_bridge_publish_cb = std::move(cb);
+}
+
+void setBridgeSubscribeCallback(std::function<void(const std::string& topic)> cb) {
+  g_bridge_subscribe_cb = std::move(cb);
 }
 
 void resetTileWidgetSlots(const TileGridConfig* active_grid) {
@@ -1680,7 +1691,21 @@ void update_media_tile_state(GridType grid_type, uint8_t grid_index, const char*
   }
 }
 
-const lv_image_dsc_t* tile_renderer_find_media_cover(const String&, uint32_t& hash) {
+namespace {
+struct LinuxMediaCoverEntry {
+  uint32_t hash = 0;
+  uint16_t* pixels = nullptr;
+  lv_image_dsc_t dsc{};
+};
+std::unordered_map<std::string, LinuxMediaCoverEntry> g_linux_media_covers;
+}  // namespace
+
+const lv_image_dsc_t* tile_renderer_find_media_cover(const String& entity_id, uint32_t& hash) {
+  auto it = g_linux_media_covers.find(std::string(entity_id.c_str()));
+  if (it != g_linux_media_covers.end() && it->second.pixels) {
+    hash = it->second.hash;
+    return &it->second.dsc;
+  }
   hash = 0;
   return nullptr;
 }
@@ -1730,12 +1755,7 @@ HardwareIoManager::HardwareIoManager() {}
 void HardwareIoManager::appendBridgeJson(String&) const {}
 bool HardwareIoManager::isLocalEntityId(const char*) const { return false; }
 
-// Mutual-exclusion close stubs for popups not yet ported to Linux.
-void hide_camera_popup() {}
-void hide_device_popup() {}
-void hide_vacuum_popup() {}
-void hide_pin_popup() {}
-bool pin_popup_is_visible() { return false; }
+// All popups are now compiled into hometiles_linux_core.
 
 extern void buildDeviceId(char* out, size_t size);
 
@@ -1989,8 +2009,12 @@ void mqttPublishMediaCommand(const char* entity_id, const char* command) {
   char payload[256];
   std::snprintf(payload, sizeof(payload),
                 "{\"entity_id\":\"%s\",\"command\":\"%s\"}", entity_id, action);
-  publishTopicJson(TopicKey::MEDIA_CMND, payload);
+  if (publishTopicJson(TopicKey::MEDIA_CMND, payload)) {
+    g_last_media_cmd_ms = millis() | 1U;
+  }
 }
+
+uint32_t mqttLastMediaCommandMs() { return g_last_media_cmd_ms; }
 
 void mqttPublishMediaVolume(const char* entity_id, float volume_level) {
   if (!entity_id || !*entity_id) return;
@@ -2074,6 +2098,217 @@ bool mqttPublishMediaPlay(const char* entity_id, const char* media_content_id,
   appendJsonStringEscaped(fields, media_content_type);
   return publishMediaJson(entity_id, "play_media", fields);
 }
+
+void mqttSetTilePictures(const String* entities, const String* suffixes, size_t count) {
+  if (!g_bridge_subscribe_cb || !entities || !suffixes) return;
+  const String prefix = mqttTopics.haPrefix().length() ? mqttTopics.haPrefix() : String("ha/statestream");
+  for (size_t i = 0; i < count; ++i) {
+    if (!entities[i].length() || !suffixes[i].length()) continue;
+    std::string topic(prefix.c_str());
+    topic += "/";
+    for (size_t k = 0; k < entities[i].length(); ++k) {
+      const char c = entities[i][k];
+      topic += (c == '.') ? '/' : c;
+    }
+    topic += "/";
+    topic += suffixes[i].c_str();
+    g_bridge_subscribe_cb(topic);
+  }
+}
+
+void mqttPublishCameraCommand(const char* entity_id, const char* command, uint8_t fps) {
+  if (!entity_id || !*entity_id || !command || !*command) return;
+  char payload[256];
+  if (fps > 0) {
+    std::snprintf(payload, sizeof(payload),
+                  "{\"entity_id\":\"%s\",\"command\":\"%s\",\"fps\":%u}",
+                  entity_id, command, static_cast<unsigned>(fps));
+  } else {
+    std::snprintf(payload, sizeof(payload),
+                  "{\"entity_id\":\"%s\",\"command\":\"%s\"}", entity_id, command);
+  }
+  publishTopicJson(TopicKey::CAMERA_CMND, payload);
+}
+
+void mqttPublishCameraFrame(const char* entity_id, uint32_t time) {
+  if (!entity_id || !*entity_id) return;
+  char payload[256];
+  std::snprintf(payload, sizeof(payload),
+                "{\"entity_id\":\"%s\",\"command\":\"frame\",\"time\":%u}",
+                entity_id, static_cast<unsigned>(time));
+  publishTopicJson(TopicKey::CAMERA_CMND, payload);
+}
+
+void mqttPublishCameraFullScreenOpen(const char* entity_id, uint8_t fps,
+                                     uint16_t width, uint16_t height, uint16_t rotation) {
+  if (!entity_id || !*entity_id) return;
+  char payload[320];
+  std::snprintf(payload, sizeof(payload),
+                "{\"entity_id\":\"%s\",\"command\":\"open\",\"fps\":%u,"
+                "\"width\":%u,\"height\":%u,\"rotation\":%u,\"full_screen\":true}",
+                entity_id, static_cast<unsigned>(fps),
+                static_cast<unsigned>(width), static_cast<unsigned>(height),
+                static_cast<unsigned>(rotation));
+  publishTopicJson(TopicKey::CAMERA_CMND, payload);
+}
+
+// ============================================================================
+// Bridge JPEG picture decoding (used by Camera/Image tiles, Vacuum maps, Media covers)
+// ============================================================================
+
+namespace {
+struct JpegMemCtx {
+  const uint8_t* data = nullptr;
+  size_t len = 0;
+  size_t pos = 0;
+  uint16_t* dst = nullptr;
+  uint16_t w = 0;
+  uint16_t h = 0;
+};
+
+size_t jpegMemInput(JDEC* jd, uint8_t* buff, size_t ndata) {
+  auto* ctx = static_cast<JpegMemCtx*>(jd->device);
+  if (!ctx || !ctx->data) return 0;
+  const size_t avail = ctx->pos < ctx->len ? (ctx->len - ctx->pos) : 0;
+  const size_t take = ndata < avail ? ndata : avail;
+  if (buff && take) std::memcpy(buff, ctx->data + ctx->pos, take);
+  ctx->pos += take;
+  return take;
+}
+
+int jpegMemOutputRgb565(JDEC* jd, void* bitmap, JRECT* rect) {
+  auto* ctx = static_cast<JpegMemCtx*>(jd->device);
+  if (!ctx || !ctx->dst || !bitmap) return 0;
+  const auto* src = static_cast<const uint8_t*>(bitmap);
+  const uint16_t rw = static_cast<uint16_t>(rect->right - rect->left + 1);
+  for (uint16_t y = rect->top; y <= rect->bottom && y < ctx->h; ++y) {
+    for (uint16_t x = rect->left; x <= rect->right && x < ctx->w; ++x) {
+      const size_t si = (static_cast<size_t>(y - rect->top) * rw + (x - rect->left)) * 3;
+      const uint8_t r = src[si + 2];
+      const uint8_t g = src[si + 1];
+      const uint8_t b = src[si + 0];
+      ctx->dst[static_cast<size_t>(y) * ctx->w + x] =
+          static_cast<uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+    }
+  }
+  return 1;
+}
+}  // namespace
+
+uint16_t* image_screensaver_decode_picture(const uint8_t* data, size_t len, uint16_t,
+                                           uint16_t, uint16_t& out_w, uint16_t& out_h) {
+  out_w = 0;
+  out_h = 0;
+  if (!data || len < 4) return nullptr;
+  void* work = std::malloc(8192);
+  if (!work) return nullptr;
+
+  JpegMemCtx ctx{};
+  ctx.data = data;
+  ctx.len = len;
+  JDEC jd{};
+  if (jd_prepare(&jd, jpegMemInput, work, 8192, &ctx) != JDR_OK ||
+      jd.width == 0 || jd.height == 0 || jd.width > 2048 || jd.height > 2048) {
+    std::free(work);
+    return nullptr;
+  }
+  ctx.w = jd.width;
+  ctx.h = jd.height;
+  const size_t bytes = static_cast<size_t>(ctx.w) * ctx.h * sizeof(uint16_t);
+  ctx.dst = static_cast<uint16_t*>(std::malloc(bytes));
+  if (!ctx.dst) {
+    std::free(work);
+    return nullptr;
+  }
+  const JRESULT rc = jd_decomp(&jd, jpegMemOutputRgb565, 0);
+  std::free(work);
+  if (rc != JDR_OK) {
+    std::free(ctx.dst);
+    return nullptr;
+  }
+  out_w = ctx.w;
+  out_h = ctx.h;
+  return ctx.dst;
+}
+
+void image_screensaver_picture_arrived(const char*) {}
+
+void tile_renderer_media_picture_arrived(const char* entity_id) {
+  if (!entity_id || !*entity_id) return;
+  const bridge_images::Picture* pic = bridge_images::find(entity_id);
+  const std::string key(entity_id);
+  if (!pic || !pic->jpeg || !pic->length) {
+    auto it = g_linux_media_covers.find(key);
+    if (it != g_linux_media_covers.end()) {
+      std::free(it->second.pixels);
+      g_linux_media_covers.erase(it);
+    }
+    update_media_popup_cover(entity_id, nullptr, 0);
+    return;
+  }
+  uint16_t w = 0, h = 0;
+  uint16_t* pixels = image_screensaver_decode_picture(pic->jpeg, pic->length, pic->width, pic->height, w, h);
+  if (!pixels) return;
+
+  auto& entry = g_linux_media_covers[key];
+  if (entry.pixels) std::free(entry.pixels);
+  entry.pixels = pixels;
+  entry.hash = fnv1aHash(pic->key[0] ? pic->key : entity_id);
+  entry.dsc = {};
+  entry.dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+  entry.dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+  entry.dsc.header.w = w;
+  entry.dsc.header.h = h;
+  entry.dsc.header.stride = static_cast<uint32_t>(w) * 2u;
+  entry.dsc.data_size = static_cast<uint32_t>(w) * h * 2u;
+  entry.dsc.data = reinterpret_cast<const uint8_t*>(entry.pixels);
+
+  if (g_active_grid) {
+    for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
+      const Tile& t = g_active_grid->tiles[i];
+      if (t.type == TILE_MEDIA && t.sensor_entity.equalsIgnoreCase(entity_id)) {
+        auto& mw = g_linux_tab0_media[i];
+        if (mw.cover_image) {
+          lv_image_set_src(mw.cover_image, &entry.dsc);
+          if (mw.cover_clip) lv_obj_remove_flag(mw.cover_clip, LV_OBJ_FLAG_HIDDEN);
+        }
+      }
+    }
+  }
+  update_media_popup_cover(entity_id, &entry.dsc, entry.hash);
+}
+
+namespace command_channel {
+PairingState state() { return PairingState::Active; }
+bool sessionReady() { return true; }
+}  // namespace command_channel
+
+// Linux DisplayManager buffer & activity shims (DRM/SDL manage framebuffers natively).
+void DisplayManager::resetActivityTimer() {}
+size_t DisplayManager::getBufferLines() const { return 60; }
+size_t DisplayManager::getRequestedBufferLines() const { return 60; }
+bool DisplayManager::isUsingFastInternalBuffer() const { return true; }
+bool DisplayManager::setBufferLines(size_t) { return true; }
+bool DisplayManager::setSinglePsramBufferLines(size_t) { return true; }
+bool DisplayManager::restoreDrawBufferAfterSinglePsram() { return true; }
+bool DisplayManager::restoreBufferLinesAfterOta(size_t) { return true; }
+
+// Linux camera_stream shims (still/snapshot cameras render via bridge_images).
+bool camera_stream_start(const char*, uint32_t, bool, uint16_t, uint16_t) { return false; }
+void camera_stream_keep_jpeg(bool) {}
+bool camera_stream_take_kept_jpeg(uint8_t*& jpeg, size_t& bytes) {
+  jpeg = nullptr;
+  bytes = 0;
+  return false;
+}
+void camera_stream_stop() {}
+void camera_stream_process_ui(lv_obj_t*, lv_obj_t*) {}
+void camera_stream_set_external_status(const char*, bool) {}
+bool camera_stream_status_is_error() { return false; }
+bool camera_stream_is_active() { return false; }
+uint32_t camera_stream_first_frame_ms() { return 0; }
+bool camera_stream_take_transport_failure() { return false; }
+bool camera_stream_debug_pause(uint32_t) { return false; }
 
 bool energy_request_period(const char*, bool) { return false; }
 bool energy_period_fresh(const char*) { return false; }

@@ -49,6 +49,7 @@
 #include "src/ui/screensaver/screensaver_config.h"
 #include "src/ui/shared/theme_schedule.h"
 #include "src/ui/shared/ui_theme.h"
+#include "src/video/camera_transport.h"
 #include "src/ui/tabs/settings/settings_model.h"
 #include "src/ui/tabs/settings/tab_settings.h"
 #include "src/ui/tabs/tiles/home_bar.h"
@@ -227,12 +228,12 @@ String coreDumpSummaryLine() { return String(); }
 }  // namespace CrashLog
 
 namespace camera_transport {
+Request request() { return Request{32768u, 2u, true}; }
+void stream_started(bool) {}
+void popup_closed() {}
 void planned_restart() {}
+void fall_back(const char*) {}
 }  // namespace camera_transport
-
-namespace bridge_images {
-uint16_t coverEdge() { return 160; }
-}  // namespace bridge_images
 
 namespace settings_model {
 bool bridge_route(char* out, size_t size) {
@@ -321,11 +322,8 @@ String energy_source_name(const String& id) { return haBridgeConfig.findSensorNa
 void webAdminServiceOta() {}
 
 // Fallback renderer symbols referenced by types_registry.cpp for tile types not yet native on Linux.
-lv_obj_t* render_camera_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
-lv_obj_t* render_device_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
 lv_obj_t* render_pixelanim_tile(lv_obj_t*, int, int, const Tile&, uint8_t) { return nullptr; }
 lv_obj_t* render_timer_tile(lv_obj_t*, int, int, const Tile&, uint8_t) { return nullptr; }
-lv_obj_t* render_vacuum_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
 
 // ============================================================================
 // ESP32-hardware-only WebAdminServer handlers stubbed cleanly for Linux
