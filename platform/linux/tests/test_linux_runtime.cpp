@@ -16,11 +16,28 @@
 
 #include <lvgl.h>
 #include "src/network/bridge/ha_bridge_config.h"
+#include "src/network/mqtt/mqtt_handlers.h"
+#include "src/network/mqtt/mqtt_topics.h"
+#include "src/types/binary_sensor/renderer.h"
+#include "src/types/climate/renderer.h"
+#include "src/types/cover/renderer.h"
 #include "src/types/energy/renderer.h"
+#include "src/types/media/renderer.h"
 #include "src/types/power_flow/flow_updates.h"
 #include "src/types/power_flow/renderer.h"
+#include "src/types/scene/renderer.h"
 #include "src/types/sensor/renderer.h"
+#include "src/types/switch/renderer.h"
+#include "src/types/value/value_control.h"
 #include "src/types/weather/renderer.h"
+#include "src/ui/popups/climate/climate_popup.h"
+#include "src/ui/popups/cover/cover_popup.h"
+#include "src/ui/popups/energy/energy_popup.h"
+#include "src/ui/popups/light/light_popup.h"
+#include "src/ui/popups/media/media_popup.h"
+#include "src/ui/popups/popup_shell.h"
+#include "src/ui/popups/sensor/sensor_popup.h"
+#include "src/ui/popups/weather/weather_popup.h"
 
 #include "src/core/config/config_manager.h"
 #include "src/core/i18n/i18n.h"
@@ -30,6 +47,7 @@
 #include "src/tiles/config/grid_layout.h"
 #include "src/tiles/config/new_panel_tiles.h"
 #include "src/tiles/config/tile_config.h"
+#include "src/tiles/runtime/tile_icon_source.h"
 
 using namespace hometiles_linux;
 
@@ -330,6 +348,126 @@ void testDashboardRenderersAndStateUpdates() {
 
   assert(std::string(haBridgeConfig.findSensorInitialValue("sensor.eta_heizung_puffer_2_warmwasser").c_str()) ==
          "67.94");
+
+  // Exercise Sensor & Weather popup open/render/close lifecycle.
+  SensorPopupInit sinit;
+  sinit.entity_id = "sensor.eta_heizung_puffer_2_warmwasser";
+  sinit.title = "Warmwasser";
+  sinit.icon_name = "thermometer";
+  sinit.value = "67.9";
+  sinit.unit = "°C";
+  show_sensor_popup(sinit);
+  process_sensor_popup_queue();
+  lv_timer_handler();
+  assert(popup_shell_active());
+  hide_sensor_popup();
+  lv_timer_handler();
+  assert(!popup_shell_active());
+
+  WeatherPopupInit winit;
+  winit.entity_id = "weather.wetter_geisa";
+  winit.title = "Geisa";
+  show_weather_popup(winit);
+  process_weather_popup_queue();
+  lv_timer_handler();
+  assert(popup_shell_active());
+  hide_weather_popup();
+  lv_timer_handler();
+  assert(!popup_shell_active());
+
+  // Exercise newly enabled interactive & media tile types + command publishing.
+  TopicSettings ts;
+  ts.device_base = "tab5_lvgl";
+  ts.ha_prefix = "ha/statestream";
+  mqttTopics.begin(ts);
+
+  std::vector<std::pair<std::string, std::string>> published;
+  setBridgePublishCallback([&](const std::string& topic, const std::string& payload) {
+    published.emplace_back(topic, payload);
+  });
+
+  grid.tiles[5].type = TILE_BINARY_SENSOR;
+  grid.tiles[5].col = 0; grid.tiles[5].row = 3; grid.tiles[5].span_w = 1; grid.tiles[5].span_h = 1;
+  grid.tiles[5].title = "Haustür";
+  grid.tiles[5].sensor_entity = "binary_sensor.haustuer";
+
+  grid.tiles[6].type = TILE_SWITCH;
+  grid.tiles[6].col = 1; grid.tiles[6].row = 3; grid.tiles[6].span_w = 1; grid.tiles[6].span_h = 1;
+  grid.tiles[6].title = "Wohnzimmer";
+  grid.tiles[6].sensor_entity = "light.wohnzimmer";
+
+  grid.tiles[7].type = TILE_SCENE;
+  grid.tiles[7].col = 2; grid.tiles[7].row = 3; grid.tiles[7].span_w = 1; grid.tiles[7].span_h = 1;
+  grid.tiles[7].title = "Abend";
+  grid.tiles[7].scene_alias = "scene.abend";
+
+  grid.tiles[8].type = TILE_CLIMATE;
+  grid.tiles[8].col = 3; grid.tiles[8].row = 3; grid.tiles[8].span_w = 1; grid.tiles[8].span_h = 1;
+  grid.tiles[8].title = "Heizung";
+  grid.tiles[8].sensor_entity = "climate.wohnzimmer";
+
+  grid.tiles[9].type = TILE_COVER;
+  grid.tiles[9].col = 4; grid.tiles[9].row = 3; grid.tiles[9].span_w = 1; grid.tiles[9].span_h = 1;
+  grid.tiles[9].title = "Rollladen";
+  grid.tiles[9].sensor_entity = "cover.wohnzimmer";
+
+  grid.tiles[10].type = TILE_NUMBER;
+  grid.tiles[10].col = 5; grid.tiles[10].row = 3; grid.tiles[10].span_w = 1; grid.tiles[10].span_h = 1;
+  grid.tiles[10].title = "Soll";
+  grid.tiles[10].sensor_entity = "number.sollwert";
+
+  grid.tiles[11].type = TILE_MEDIA;
+  grid.tiles[11].col = 6; grid.tiles[11].row = 3; grid.tiles[11].span_w = 1; grid.tiles[11].span_h = 1;
+  grid.tiles[11].title = "Sonos";
+  grid.tiles[11].sensor_entity = "media_player.wohnzimmer";
+
+  assert(render_binary_sensor_tile(scr, 0, 3, grid.tiles[5], 5, GridType::TAB0) != nullptr);
+  assert(render_switch_tile(scr, 1, 3, grid.tiles[6], 6, GridType::TAB0) != nullptr);
+  assert(render_scene_tile(scr, 2, 3, grid.tiles[7], 7, mqttPublishScene) != nullptr);
+  assert(render_climate_tile(scr, 3, 3, grid.tiles[8], 8, GridType::TAB0) != nullptr);
+  assert(render_cover_tile(scr, 4, 3, grid.tiles[9], 9, GridType::TAB0) != nullptr);
+  assert(render_sensor_tile(scr, 5, 3, editable_display_tile(grid.tiles[10]), 10, GridType::TAB0) != nullptr);
+  assert(render_media_tile(scr, 6, 3, grid.tiles[11], 11, GridType::TAB0) != nullptr);
+
+  applySensorStateUpdate("binary_sensor.haustuer", "{\"state\":\"on\",\"device_class\":\"door\"}");
+  applySensorStateUpdate("light.wohnzimmer", "{\"state\":\"on\",\"brightness_pct\":75,\"supported_color_modes\":[\"brightness\"]}");
+  applySensorStateUpdate("climate.wohnzimmer", "{\"state\":\"heat\",\"current_temperature\":21.4,\"temperature\":22.0,\"hvac_modes\":[\"off\",\"heat\"]}");
+  applySensorStateUpdate("cover.wohnzimmer", "{\"state\":\"open\",\"current_position\":60,\"supported_features\":15}");
+  applyEditableControlUpdate("number.sollwert", "{\"kind\":\"number\",\"state\":\"42\",\"unit\":\"%\",\"min\":0,\"max\":100,\"step\":1,\"available\":true,\"writable\":true}");
+  applySensorStateUpdate("media_player.wohnzimmer", "{\"state\":\"playing\",\"media_title\":\"Test Track\",\"media_artist\":\"Artist\",\"volume_level\":0.4,\"supported_features\":152463}");
+  process_binary_sensor_update_queue(4);
+  process_cover_update_queue(4);
+  process_editable_updates(4);
+  lv_timer_handler();
+
+  mqttPublishLightCommand("light.wohnzimmer", "on", 80, false, 0, 0);
+  mqttPublishClimateTemperature("climate.wohnzimmer", 22.5f, false, 0.0f, 0.0f);
+  mqttPublishCoverCommand("cover.wohnzimmer", "set_cover_position", 50);
+  mqttPublishMediaCommand("media_player.wohnzimmer", "media_play_pause");
+  mqttPublishScene("scene.abend");
+  assert(published.size() == 5);
+  assert(published[0].first == "tab5_lvgl/cmnd/light");
+  assert(published[1].first == "tab5_lvgl/cmnd/climate");
+  assert(published[2].first == "tab5_lvgl/cmnd/cover");
+  assert(published[3].first == "tab5_lvgl/cmnd/media");
+  assert(published[4].first == "tab5_lvgl/cmnd/scene");
+  setBridgePublishCallback(nullptr);
+
+  // Regression test: v2 "src rules <other_entity>" rule color resolution & subscription.
+  Tile rule_tile{};
+  rule_tile.type = TILE_SENSOR;
+  rule_tile.sensor_entity = "sensor.eta_heizung_puffer_ladezustand";
+  rule_tile.icon_colors =
+      "v2\nFF6B6B\nfill 20\nsrc rules sensor.eta_heizung_puffer_fuhler_1\n"
+      "bar steps 0 100 404:3B82F6 503:F59E0B 799:EF4444";
+  assert(tile_icon_source::rule_entity(rule_tile) == "sensor.eta_heizung_puffer_fuhler_1");
+  applySensorStateUpdate("sensor.eta_heizung_puffer_fuhler_1", "56.0");
+  uint32_t rule_rgb = 0;
+  assert(tile_icon_source::rule_color(rule_tile, rule_rgb));
+  assert(rule_rgb == 0xF59E0Bu);
+  applySensorStateUpdate("sensor.eta_heizung_puffer_fuhler_1", "82.0");
+  assert(tile_icon_source::rule_color(rule_tile, rule_rgb));
+  assert(rule_rgb == 0xEF4444u);
 
   display.shutdown();
   lv_deinit();

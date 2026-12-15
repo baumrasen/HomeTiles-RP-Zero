@@ -13,6 +13,12 @@
 #define MALLOC_CAP_DEFAULT  (1U << 12)
 
 inline void* heap_caps_malloc(size_t size, uint32_t) { return std::malloc(size); }
+inline void* heap_caps_aligned_alloc(size_t alignment, size_t size, uint32_t) {
+  if (alignment < sizeof(void*)) alignment = sizeof(void*);
+  void* ptr = nullptr;
+  if (::posix_memalign(&ptr, alignment, size ? size : 1) != 0) return nullptr;
+  return ptr;
+}
 inline void* heap_caps_calloc(size_t n, size_t size, uint32_t) { return std::calloc(n, size); }
 inline void* heap_caps_realloc(void* ptr, size_t size, uint32_t) { return std::realloc(ptr, size); }
 inline void heap_caps_free(void* ptr) { std::free(ptr); }

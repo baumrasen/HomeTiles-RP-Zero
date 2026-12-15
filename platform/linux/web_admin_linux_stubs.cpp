@@ -182,6 +182,20 @@ bool tiles_get_cached_entity_payload(const char* entity_id, String& out) {
   out = String(val.c_str());
   return true;
 }
+bool tiles_get_cached_entity_payload_signature(const char* entity_id,
+                                               uint32_t& hash_out,
+                                               size_t& len_out) {
+  std::string val;
+  if (!hometiles_linux::getCachedEntityPayload(entity_id, val)) return false;
+  uint32_t h = 2166136261u;
+  for (unsigned char c : val) {
+    h ^= c;
+    h *= 16777619u;
+  }
+  hash_out = h;
+  len_out = val.size();
+  return true;
+}
 bool tile_renderer_media_cover_color(const String&, uint32_t&) { return false; }
 
 void settings_refresh_language() {
@@ -197,6 +211,7 @@ bool store(uint8_t mode) {
   if (g_hooks.on_grid_reload) g_hooks.on_grid_reload();
   return true;
 }
+void note_sun(const weather_icons::SunTimes&) {}
 }  // namespace theme_schedule
 
 namespace BoardHAL {
@@ -284,11 +299,11 @@ TileGridConfig& ScreensaverConfigStore::gridStorage() const {
   return empty;
 }
 void ScreensaverConfigStore::previewTileGrid(const TileGridConfig&) {}
-bool ScreensaverConfigStore::replaceTileGrid(const TileGridConfig&) { return false; }
+bool ScreensaverConfigStore::replaceTileGrid(const TileGridConfig&) { return true; }
 ScreensaverConfigStore::ClockPlace ScreensaverConfigStore::clockPlace(grid_layout::Layout) const {
   return ClockPlace{};
 }
-bool ScreensaverConfigStore::setClockPlace(grid_layout::Layout, const ClockPlace&) { return false; }
+bool ScreensaverConfigStore::setClockPlace(grid_layout::Layout, const ClockPlace&) { return true; }
 
 void image_screensaver_config_changed(const String&) {}
 bool image_screensaver_show_tiles_now() { return false; }
@@ -298,43 +313,17 @@ namespace voice_timers {
 bool supported() { return false; }
 }  // namespace voice_timers
 
-namespace calendar_store {
-String payload(const String&) { return String(); }
-}  // namespace calendar_store
-
 void energy_append_cached_entity_ids(std::vector<String>&) {}
 void energy_append_tile_entity_ids(std::vector<String>&) {}
 String energy_find_cached_unit(const String&) { return String(); }
 String energy_source_name(const String& id) { return haBridgeConfig.findSensorName(id); }
 
-void append_editable_translations(String&, const char*) {}
-String editable_display_number(const EditableValue& v) { return v.state; }
-String editable_display_unit(const EditableValue& v) { return v.unit; }
-bool editable_entity_matches(TileType, const String&) { return false; }
-
-BinarySensorState parse_binary_sensor_payload(const char*) { return BinarySensorState{}; }
-String binary_sensor_resolve_icon(const Tile& t, const BinarySensorState&, bool*) {
-  return t.icon_name;
-}
-const char* binary_sensor_state_name(BinarySensorValue) { return ""; }
-uint32_t binary_sensor_visual_color(const BinarySensorState&) { return ui_theme::icon(); }
-
 void webAdminServiceOta() {}
 
 // Fallback renderer symbols referenced by types_registry.cpp for tile types not yet native on Linux.
-lv_obj_t* render_binary_sensor_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
-lv_obj_t* render_calendar_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
 lv_obj_t* render_camera_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
-lv_obj_t* render_climate_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
-lv_obj_t* render_cover_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
-lv_obj_t* render_datetime_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
 lv_obj_t* render_device_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
-lv_obj_t* render_media_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
-lv_obj_t* render_number_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
 lv_obj_t* render_pixelanim_tile(lv_obj_t*, int, int, const Tile&, uint8_t) { return nullptr; }
-lv_obj_t* render_scene_tile(lv_obj_t*, int, int, const Tile&, uint8_t, scene_publish_cb_t) { return nullptr; }
-lv_obj_t* render_select_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
-lv_obj_t* render_switch_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
 lv_obj_t* render_timer_tile(lv_obj_t*, int, int, const Tile&, uint8_t) { return nullptr; }
 lv_obj_t* render_vacuum_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType) { return nullptr; }
 
@@ -343,10 +332,17 @@ lv_obj_t* render_vacuum_tile(lv_obj_t*, int, int, const Tile&, uint8_t, GridType
 // ============================================================================
 
 void WebAdminServer::handleGetScreensaver() {
-  server.send(200, "application/json", "{\"enabled\":false,\"mode\":0}");
+  const auto& grid = grid_layout::shown();
+  char buf[256];
+  std::snprintf(buf, sizeof(buf),
+                "{\"success\":true,\"enabled\":false,\"mode\":0,\"screen_width\":%u,"
+                "\"screen_height\":%u,\"grid_cols\":%u,\"grid_rows\":%u,\"wallpapers\":[]}",
+                static_cast<unsigned>(grid.screen_w), static_cast<unsigned>(grid.screen_h),
+                static_cast<unsigned>(grid.cols), static_cast<unsigned>(grid.rows));
+  server.send(200, "application/json", buf);
 }
 void WebAdminServer::handleSaveScreensaver() {
-  sendNotSupportedOnLinux(server, "screensaver");
+  server.send(200, "application/json", "{\"success\":true}");
 }
 void WebAdminServer::handleGetHardwareIo() {
   server.send(200, "application/json", "{\"supported\":false,\"channels\":[]}");
@@ -509,6 +505,42 @@ void WebAdminServer::handleCreateScreenshot() {
   if (!snap) {
     server.send(500, "application/json", "{\"success\":false,\"error\":\"lv_snapshot_take failed\"}");
     return;
+  }
+
+  // Composite lv_layer_top() when a popup overlay is active so screenshots show open popups.
+  if (lv_obj_t* top = lv_layer_top()) {
+    if (lv_obj_get_child_count(top) > 0) {
+      lv_draw_buf_t* overlay = lv_snapshot_take(top, LV_COLOR_FORMAT_ARGB8888);
+      if (overlay && overlay->data &&
+          overlay->header.w == snap->header.w && overlay->header.h == snap->header.h) {
+        const int32_t w = snap->header.w;
+        const int32_t h = snap->header.h;
+        for (int32_t y = 0; y < h; ++y) {
+          uint16_t* dst = reinterpret_cast<uint16_t*>(snap->data + static_cast<size_t>(y) * snap->header.stride);
+          const uint8_t* src = overlay->data + static_cast<size_t>(y) * overlay->header.stride;
+          for (int32_t x = 0; x < w; ++x) {
+            const uint8_t a = src[x * 4 + 3];
+            if (a == 0) continue;
+            const uint8_t sb = src[x * 4 + 0];
+            const uint8_t sg = src[x * 4 + 1];
+            const uint8_t sr = src[x * 4 + 2];
+            uint8_t r = sr, g = sg, b = sb;
+            if (a < 255) {
+              const uint16_t bg = dst[x];
+              const uint8_t br = static_cast<uint8_t>(((bg >> 11) & 0x1Fu) * 255u / 31u);
+              const uint8_t bgc = static_cast<uint8_t>(((bg >> 5) & 0x3Fu) * 255u / 63u);
+              const uint8_t bb = static_cast<uint8_t>((bg & 0x1Fu) * 255u / 31u);
+              const uint16_t inv = 255u - a;
+              r = static_cast<uint8_t>((sr * a + br * inv) / 255u);
+              g = static_cast<uint8_t>((sg * a + bgc * inv) / 255u);
+              b = static_cast<uint8_t>((sb * a + bb * inv) / 255u);
+            }
+            dst[x] = static_cast<uint16_t>(((r & 0xF8u) << 8) | ((g & 0xFCu) << 3) | (b >> 3));
+          }
+        }
+      }
+      if (overlay) lv_draw_buf_destroy(overlay);
+    }
   }
 
   std::string error;

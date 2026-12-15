@@ -27,6 +27,8 @@
 #include "src/devices/linux_rpz/device_linux_rpz.h"
 #include "src/fonts/ui_fonts.h"
 #include "src/network/bridge/ha_bridge_config.h"
+#include "src/network/mqtt/mqtt_handlers.h"
+#include "src/network/mqtt/mqtt_topics.h"
 #include "src/tiles/config/grid_layout.h"
 #include "src/tiles/config/new_panel_tiles.h"
 #include "src/tiles/config/tile_config.h"
@@ -35,15 +37,34 @@
 #include "src/tiles/runtime/tile_icon_disc.h"
 #include "src/tiles/runtime/tile_icon_source.h"
 #include "src/tiles/runtime/tile_renderer_shared.h"
+#include "src/types/binary_sensor/renderer.h"
+#include "src/types/calendar/calendar_store.h"
+#include "src/types/calendar/calendar_tile.h"
+#include "src/types/climate/renderer.h"
 #include "src/types/clock/renderer.h"
+#include "src/types/cover/renderer.h"
 #include "src/types/empty/renderer.h"
 #include "src/types/energy/renderer.h"
+#include "src/types/media/renderer.h"
 #include "src/types/navigate/renderer.h"
 #include "src/types/power_flow/flow_updates.h"
 #include "src/types/power_flow/renderer.h"
+#include "src/types/scene/renderer.h"
 #include "src/types/sensor/renderer.h"
+#include "src/types/switch/renderer.h"
 #include "src/types/text/renderer.h"
+#include "src/types/value/value_control.h"
 #include "src/types/weather/renderer.h"
+#include "src/ui/popups/calendar/calendar_popup.h"
+#include "src/ui/popups/climate/climate_popup.h"
+#include "src/ui/popups/cover/cover_popup.h"
+#include "src/ui/popups/energy/energy_popup.h"
+#include "src/ui/popups/light/light_popup.h"
+#include "src/ui/popups/media/media_browse.h"
+#include "src/ui/popups/media/media_popup.h"
+#include "src/ui/popups/popup_open.h"
+#include "src/ui/popups/sensor/sensor_popup.h"
+#include "src/ui/popups/weather/weather_popup.h"
 #include "src/ui/shared/ui_theme.h"
 #include "src/ui/startup/hometiles_logo.h"
 #include "src/web/server/web_admin.h"
@@ -126,12 +147,49 @@ bool parseStatestreamTopic(const std::string& topic, std::string& out_entity, st
 void subscribeGridEntityTopics(BridgeWorker& bridge, const TileGridConfig& grid) {
   std::vector<std::string> sensor_entities;
   std::vector<std::string> weather_entities;
-  collectGridEntities(grid, sensor_entities, weather_entities);
+  std::vector<std::string> control_entities;
+  std::vector<std::string> media_entities;
+  collectGridEntities(grid, sensor_entities, weather_entities, &control_entities, &media_entities);
   for (const auto& ent : sensor_entities) {
     bridge.enqueueSubscribe(buildStatestreamTopic(ent, "state"));
   }
   for (const auto& ent : weather_entities) {
     bridge.enqueueSubscribe(buildStatestreamTopic(ent, "weather"));
+  }
+  for (const auto& ent : control_entities) {
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, "control"));
+  }
+  for (const auto& ent : media_entities) {
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, "state_fast"));
+  }
+  // Subscribe to calendar events for both active Calendar tiles and all Bridge-offered calendars.
+  std::vector<std::string> calendar_entities;
+  auto pushUniqueCal = [&](const std::string& id) {
+    if (id.empty()) return;
+    if (std::find(calendar_entities.begin(), calendar_entities.end(), id) == calendar_entities.end()) {
+      calendar_entities.push_back(id);
+    }
+  };
+  for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
+    const Tile& t = grid.tiles[i];
+    if (t.type == TILE_CALENDAR && t.sensor_entity.length()) {
+      String ids[4];
+      const size_t n = calendar_store::split_entities(t.sensor_entity, ids, 4);
+      for (size_t k = 0; k < n; ++k) pushUniqueCal(std::string(ids[k].c_str()));
+    }
+  }
+  const String& offered_cals = haBridgeConfig.get().calendars_text;
+  int pos = 0;
+  while (pos < static_cast<int>(offered_cals.length())) {
+    int nl = offered_cals.indexOf('\n', pos);
+    if (nl < 0) nl = static_cast<int>(offered_cals.length());
+    String line = offered_cals.substring(pos, nl);
+    line.trim();
+    if (line.startsWith("calendar.")) pushUniqueCal(std::string(line.c_str()));
+    pos = nl + 1;
+  }
+  for (const auto& ent : calendar_entities) {
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, "events"));
   }
 }
 
@@ -155,6 +213,12 @@ void subscribeGridAndBridgeTopics(BridgeWorker& bridge, const TileGridConfig& gr
   bridge.enqueueSubscribe(cfg_base + "/bridge/apply");
   bridge.enqueueSubscribe(cfg_base + "/bridge/icons");
   bridge.enqueueSubscribe(cfg_base + "/history/response");
+  const std::string dev_base(mqttTopics.deviceBase().c_str());
+  if (!dev_base.empty()) {
+    bridge.enqueueSubscribe(dev_base + "/stat/value");
+    bridge.enqueueSubscribe(dev_base + "/stat/media");
+    bridge.enqueueSubscribe(dev_base + "/stat/media/catalog");
+  }
   subscribeGridEntityTopics(bridge, grid);
   requestGridGraphHistories(bridge, grid);
 
@@ -292,6 +356,29 @@ lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
     case TILE_SENSOR:
       obj = render_sensor_tile(parent, col, row, tile, index, GridType::TAB0);
       break;
+    case TILE_BINARY_SENSOR:
+      obj = render_binary_sensor_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_SWITCH:
+      obj = render_switch_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_SCENE:
+      obj = render_scene_tile(parent, col, row, tile, index, mqttPublishScene);
+      break;
+    case TILE_CLIMATE:
+      obj = render_climate_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_COVER:
+      obj = render_cover_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_NUMBER:
+    case TILE_SELECT:
+    case TILE_DATETIME:
+      obj = render_sensor_tile(parent, col, row, editable_display_tile(tile), index, GridType::TAB0);
+      break;
+    case TILE_MEDIA:
+      obj = render_media_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
     case TILE_WEATHER:
       if (hometiles_linux::shouldUseWeatherDetailLayout(tile)) {
         obj = hometiles_linux::renderWeatherDetailTile(parent, col, row, tile, index);
@@ -304,6 +391,9 @@ lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
       break;
     case TILE_ENERGY:
       obj = render_energy_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_CALENDAR:
+      obj = render_calendar_tile(parent, col, row, tile, index, GridType::TAB0);
       break;
     case TILE_FOLDER:
     case TILE_SETTINGS:
@@ -350,6 +440,15 @@ lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
 }
 
 void buildScreen(AppState& app) {
+  hide_sensor_popup();
+  hide_weather_popup();
+  hide_energy_popup();
+  hide_calendar_popup();
+  hide_light_popup();
+  hide_climate_popup();
+  hide_cover_popup();
+  hide_media_popup();
+
   lv_obj_t* scr = lv_screen_active();
   lv_obj_clean(scr);
   lv_obj_set_style_bg_color(scr, lv_color_hex(ui_theme::screen()), 0);
@@ -552,6 +651,13 @@ int main(int argc, char** argv) {
 
   const bool has_config = configManager.load();
   haBridgeConfig.load();
+  {
+    TopicSettings ts;
+    const DeviceConfig& dcfg = configManager.getConfig();
+    ts.device_base = (has_config && dcfg.mqtt_base_topic[0]) ? dcfg.mqtt_base_topic : "tab5_lvgl";
+    ts.ha_prefix = (has_config && dcfg.ha_prefix[0]) ? dcfg.ha_prefix : "ha/statestream";
+    mqttTopics.begin(ts);
+  }
   ui_theme::set(has_config ? configManager.getConfig().theme : 0);
 
   lv_init();
@@ -662,6 +768,11 @@ int main(int argc, char** argv) {
       lv_label_set_text(app.status_label, buf);
     }
   });
+  setBridgePublishCallback([&](const std::string& topic, const std::string& payload) {
+    if (!cfg.smoke_test) {
+      bridge.enqueuePublish(topic, payload, false);
+    }
+  });
 
   lv_obj_add_event_cb(lv_screen_active(), onScreenGesture, LV_EVENT_GESTURE, &app);
   buildScreen(app);
@@ -719,13 +830,31 @@ int main(int argc, char** argv) {
         haBridgeConfig.applyIconUpdate(msg.payload.c_str());
         return;
       }
+      if (editable_handle_ack(msg.topic.c_str(), msg.payload.c_str(), msg.payload.size())) {
+        return;
+      }
+      const std::string dev_base(mqttTopics.deviceBase().c_str());
+      if (!dev_base.empty()) {
+        if (msg.topic == dev_base + "/stat/media/catalog") {
+          media_browse_handle_catalog_message(msg.topic.c_str(), msg.payload.c_str(), msg.payload.size());
+          return;
+        }
+        if (msg.topic == dev_base + "/stat/media") {
+          media_browse_handle_status_message(msg.payload.c_str(), msg.payload.size());
+          return;
+        }
+      }
       std::string entity_id;
       std::string suffix;
       if (parseStatestreamTopic(msg.topic, entity_id, suffix)) {
         if (suffix == "weather") {
           applyWeatherStateUpdate(entity_id, msg.payload);
-        } else if (suffix == "state") {
+        } else if (suffix == "state" || suffix == "state_fast") {
           applySensorStateUpdate(entity_id, msg.payload);
+        } else if (suffix == "control") {
+          applyEditableControlUpdate(entity_id, msg.payload);
+        } else if (suffix == "events") {
+          calendar_store::queue(String(entity_id.c_str()), msg.payload.c_str(), msg.payload.size());
         }
         return;
       }
@@ -737,6 +866,14 @@ int main(int argc, char** argv) {
     }
     pairing.service(bridge);
     process_power_flow_updates();
+    process_popup_open();
+    process_sensor_popup_queue();
+    process_weather_popup_queue();
+    process_energy_popup_queue();
+    process_binary_sensor_update_queue(4);
+    process_cover_update_queue(4);
+    process_editable_updates(4);
+    calendar_store::process(4);
 
     if (app.status_label) {
       std::string status_now = bridge.statusText();

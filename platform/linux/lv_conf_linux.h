@@ -64,8 +64,9 @@
 /* Text */
 #define LV_TXT_ENC LV_TXT_ENC_UTF8
 
-/* Widgets used by HomeTiles */
+/* Widgets & decoders used by HomeTiles */
 #define LV_USE_SNAPSHOT 1
+#define LV_USE_TJPGD 1
 #define LV_USE_ARC 1
 #define LV_USE_BAR 1
 #define LV_USE_BUTTON 1

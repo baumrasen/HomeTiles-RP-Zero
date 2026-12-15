@@ -15,6 +15,7 @@
 #include "src/core/i18n/i18n.h"
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/types/weather/weather_icons.h"
+#include "src/ui/popups/weather/weather_popup.h"
 #include "src/ui/shared/ui_theme.h"
 
 LV_FONT_DECLARE(ui_font_16);
@@ -191,6 +192,32 @@ int quarterBucket(int hour) {
   return 3;                  // Night (21..23)
 }
 
+struct WeatherDetailClickData {
+  String entity_id;
+  String title;
+  uint32_t bg_color = 0;
+  bool colored_icons = true;
+  String temperature_sensor;
+  String humidity_sensor;
+};
+
+void onWeatherDetailCardClicked(lv_event_t* e) {
+  auto* data = static_cast<WeatherDetailClickData*>(lv_event_get_user_data(e));
+  if (!data || !data->entity_id.length()) return;
+  WeatherPopupInit init;
+  init.entity_id = data->entity_id;
+  init.title = data->title;
+  init.bg_color = data->bg_color;
+  init.colored_icons = data->colored_icons;
+  init.temperature_sensor = data->temperature_sensor;
+  init.humidity_sensor = data->humidity_sensor;
+  show_weather_popup(init);
+}
+
+void onWeatherDetailCardDeleted(lv_event_t* e) {
+  delete static_cast<WeatherDetailClickData*>(lv_event_get_user_data(e));
+}
+
 }  // namespace
 
 bool shouldUseWeatherDetailLayout(const Tile& tile) {
@@ -363,6 +390,19 @@ lv_obj_t* renderWeatherDetailTile(lv_obj_t* parent, int col, int row,
 
   if (index < g_slots.size()) {
     g_slots[index] = slot;
+  }
+
+  // Tapping the vertical detail weather tile opens the full HomeTiles Weather popup.
+  if (tile.sensor_entity.length()) {
+    auto* click = new WeatherDetailClickData();
+    click->entity_id = tile.sensor_entity;
+    click->title = tile.title.length() ? tile.title : String("Wetter");
+    click->bg_color = tile.bg_color;
+    click->colored_icons = weatherColoredIcons(tile);
+    click->temperature_sensor = tile.weather_temperature_sensor;
+    click->humidity_sensor = tile.weather_humidity_sensor;
+    lv_obj_add_event_cb(card, onWeatherDetailCardClicked, LV_EVENT_CLICKED, click);
+    lv_obj_add_event_cb(card, onWeatherDetailCardDeleted, LV_EVENT_DELETE, click);
   }
   return card;
 }
