@@ -44,7 +44,11 @@ class LinkPairingManager {
   // Called on the main loop when BridgeWorker connects (in pair or session mode).
   void onLinkConnected(bool pair_mode, BridgeWorker& worker);
 
-  // Returns true if the topic was a pairing topic (<base>/pair/bridge) and handled.
+  // Publish an outbound panel message, sealing {base}/cmnd/<leaf> when paired.
+  void publishCommand(const std::string& topic, const std::string& payload,
+                      BridgeWorker& worker);
+
+  // Returns true if the topic was a pairing or secure-channel topic and handled.
   bool handleInboundMessage(const std::string& topic, const std::string& payload,
                             BridgeWorker& worker);
 
@@ -87,11 +91,25 @@ class LinkPairingManager {
   void completePairingUnlocked(BridgeWorker& worker);
   void clearKeyUnlocked();
   void saveKeyUnlocked(const uint8_t key[command_channel::kPairKeySize]);
+  void sendSessionHelloUnlocked(BridgeWorker& worker);
+  bool sealAndPublishUnlocked(BridgeWorker& worker, const command_channel::Header& header,
+                              const uint8_t* body, size_t body_len);
+  bool handleSecureBridgeMessageUnlocked(const std::string& topic, const std::string& payload,
+                                         BridgeWorker& worker);
 
   mutable std::mutex mtx_;
   bool has_key_ = false;
   uint8_t key_[command_channel::kPairKeySize] = {};
   command_channel::Keys keys_{};
+
+  bool session_ready_ = false;
+  uint8_t session_[command_channel::kSessionSize] = {};
+  uint32_t next_seq_ = 1;
+  bool challenge_pending_ = false;
+  char challenge_[2 * command_channel::kChallengeSize + 1] = {};
+  bool has_held_ = false;
+  std::string held_topic_;
+  std::string held_payload_;
 
   LinkPairPhase phase_ = LinkPairPhase::Idle;
   uint32_t window_until_ms_ = 0;

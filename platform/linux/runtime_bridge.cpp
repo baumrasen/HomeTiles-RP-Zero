@@ -43,6 +43,7 @@
 #include "src/types/climate/visuals.h"
 #include "src/types/cover/renderer.h"
 #include "src/types/energy/energy_data.h"
+#include "src/types/media/content_layout.h"
 #include "src/types/media/controls.h"
 #include "src/types/media/media_position.h"
 #include "src/types/media/renderer.h"
@@ -197,6 +198,29 @@ void applySensorToSlot(uint8_t index, const Tile& tile, const std::string& paylo
     }
     if (lv_obj_t* card = tile_surface::card_of(w.icon_label)) {
       tile_icon_source::refresh_card(card, tile);
+    }
+    // When a sensor tile uses an explicitly dark/muted icon color (e.g. an
+    // inactive fallback below highlight rules), dim the value text too so the
+    // tile recedes visually until a highlight rule matches. Use the un-lifted
+    // color from tile_icon_colors because tile_icon_disc brightens dark icons
+    // for disc contrast.
+    if (w.value_label) {
+      lv_opa_t text_opa = LV_OPA_COVER;
+      if (tile.icon_colors.length()) {
+        const uint32_t rgb = tile_icon_colors::state_icon_color(
+            tile.icon_colors.c_str(), formatted != "--", payload.c_str(), nullptr,
+            ui_theme::text());
+        const uint8_t r = static_cast<uint8_t>((rgb >> 16) & 0xFFu);
+        const uint8_t g = static_cast<uint8_t>((rgb >> 8) & 0xFFu);
+        const uint8_t b = static_cast<uint8_t>(rgb & 0xFFu);
+        if (r <= 0x55u && g <= 0x55u && b <= 0x55u) {
+          text_opa = LV_OPA_30;
+        }
+      }
+      lv_obj_set_style_text_opa(w.value_label, text_opa, LV_PART_MAIN);
+      if (w.unit_label) {
+        lv_obj_set_style_text_opa(w.unit_label, text_opa, LV_PART_MAIN);
+      }
     }
     if (w.look) {
       sensor_look_view::sync_color(w.look);
@@ -1660,6 +1684,8 @@ void update_media_tile_state(GridType grid_type, uint8_t grid_index, const char*
   if (widgets.state_label) {
     lv_label_set_text(widgets.state_label, media_state_label::text(state));
   }
+  const bool cover_visible = widgets.cover_clip && !lv_obj_has_flag(widgets.cover_clip, LV_OBJ_FLAG_HIDDEN);
+  set_media_cover_text_layout(widgets, cover_visible);
 
   if (tile_ptr && tile_ptr->type == TILE_MEDIA && tile_ptr->sensor_entity.length() &&
       media_popup_showing(tile_ptr->sensor_entity) && media_popup_opened_from(grid_type, grid_index)) {
@@ -2271,6 +2297,7 @@ void tile_renderer_media_picture_arrived(const char* entity_id) {
         if (mw.cover_image) {
           lv_image_set_src(mw.cover_image, &entry.dsc);
           if (mw.cover_clip) lv_obj_remove_flag(mw.cover_clip, LV_OBJ_FLAG_HIDDEN);
+          set_media_cover_text_layout(mw, true);
         }
       }
     }

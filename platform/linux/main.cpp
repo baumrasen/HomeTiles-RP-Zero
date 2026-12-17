@@ -124,6 +124,13 @@ struct AppState {
   TileGridConfig active_grid{};
   std::vector<int32_t> col_dsc;
   std::vector<int32_t> row_dsc;
+
+  // Paced 24h tile graph refresh scheduler (avoids Bridge rate limits and keeps
+  // graphs updating every 5 minutes without requiring a page switch).
+  std::vector<std::string> graph_entities;
+  size_t graph_next_idx = 0;
+  uint32_t graph_last_req_ms = 0;
+  uint32_t graph_next_cycle_ms = 0;
 };
 
 std::string haStatestreamPrefix() {
@@ -214,16 +221,45 @@ void subscribeGridEntityTopics(BridgeWorker& bridge, const TileGridConfig& grid)
   }
 }
 
-void requestGridGraphHistories(BridgeWorker& bridge, const TileGridConfig& grid) {
-  std::vector<std::string> graph_entities;
-  collectGraphEntities(grid, graph_entities);
-  if (graph_entities.empty()) return;
-  const std::string req_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/history/request";
-  for (const auto& ent : graph_entities) {
-    const std::string payload =
-        "{\"entity_id\":\"" + ent + "\",\"hours\":24,\"period_minutes\":5,\"points\":288,\"stat\":\"mean\"}";
-    bridge.enqueuePublish(req_topic, payload, false);
-    std::printf("[TileGraph] History requested for %s\n", ent.c_str());
+constexpr uint32_t kGraphRequestGapMs = 1500;
+constexpr uint32_t kGraphRefreshCycleMs = 5u * 60u * 1000u;
+
+void scheduleGraphRefresh(AppState& app) {
+  app.graph_entities.clear();
+  collectGraphEntities(app.active_grid, app.graph_entities);
+  app.graph_next_idx = 0;
+  app.graph_next_cycle_ms = 0;
+}
+
+void serviceGraphRefresh(AppState& app) {
+  if (!app.bridge || !app.bridge->isConnected() || app.bridge->isPairMode()) return;
+  if (app.graph_entities.empty()) return;
+
+  const uint32_t now = millis();
+  if (app.graph_next_idx >= app.graph_entities.size()) {
+    if (app.graph_next_cycle_ms == 0) {
+      app.graph_next_cycle_ms = now + kGraphRefreshCycleMs;
+      return;
+    }
+    if (static_cast<int32_t>(now - app.graph_next_cycle_ms) < 0) return;
+    app.graph_next_idx = 0;
+    app.graph_next_cycle_ms = 0;
+  }
+
+  if (app.graph_last_req_ms != 0 && (now - app.graph_last_req_ms) < kGraphRequestGapMs) {
+    return;
+  }
+
+  const std::string& ent = app.graph_entities[app.graph_next_idx++];
+  const std::string req_topic = "tab5_lvgl/config/" + app.bridge->deviceId() + "/history/request";
+  const std::string payload =
+      "{\"entity_id\":\"" + ent + "\",\"hours\":24,\"period_minutes\":5,\"points\":288,\"stat\":\"mean\"}";
+  app.bridge->enqueuePublish(req_topic, payload, false);
+  app.graph_last_req_ms = now ? now : 1;
+  std::printf("[TileGraph] History requested for %s (%zu/%zu)\n",
+              ent.c_str(), app.graph_next_idx, app.graph_entities.size());
+  if (app.graph_next_idx >= app.graph_entities.size()) {
+    app.graph_next_cycle_ms = now + kGraphRefreshCycleMs;
   }
 }
 
@@ -244,7 +280,6 @@ void subscribeGridAndBridgeTopics(BridgeWorker& bridge, const TileGridConfig& gr
     bridge.enqueueSubscribe(dev_base + "/stat/camera");
   }
   subscribeGridEntityTopics(bridge, grid);
-  requestGridGraphHistories(bridge, grid);
 
   if (announce) {
     const DeviceConfig cfg = configManager.getConfig();
@@ -633,8 +668,8 @@ void buildScreen(AppState& app) {
   power_flow_shown(app.grid_container);
   if (app.bridge && app.bridge->isConnected() && !app.bridge->isPairMode()) {
     subscribeGridEntityTopics(*app.bridge, app.active_grid);
-    requestGridGraphHistories(*app.bridge, app.active_grid);
   }
+  scheduleGraphRefresh(app);
 }
 
 }  // namespace
@@ -790,7 +825,7 @@ int main(int argc, char** argv) {
   });
   setBridgePublishCallback([&](const std::string& topic, const std::string& payload) {
     if (!cfg.smoke_test) {
-      bridge.enqueuePublish(topic, payload, false);
+      pairing.publishCommand(topic, payload, bridge);
     }
   });
   setBridgeSubscribeCallback([&](const std::string& topic) {
@@ -823,7 +858,9 @@ int main(int argc, char** argv) {
       if (bridge.isPairMode()) {
         pairing.onLinkConnected(true, bridge);
       } else {
+        pairing.onLinkConnected(false, bridge);
         subscribeGridAndBridgeTopics(bridge, app.active_grid, true, &pairing);
+        scheduleGraphRefresh(app);
       }
     }
 
@@ -842,17 +879,22 @@ int main(int argc, char** argv) {
         bool reload = false;
         bool icons_changed = false;
         if (haBridgeConfig.applyJson(msg.payload.c_str(), &reload, &icons_changed)) {
-          std::printf("[Bridge] Applied HA Bridge config (%zu bytes, reload=%d)\n",
-                      msg.payload.size(), reload ? 1 : 0);
+          std::printf("[Bridge] Applied HA Bridge config (%zu bytes, reload=%d, icons_changed=%d)\n",
+                      msg.payload.size(), reload ? 1 : 0, icons_changed ? 1 : 0);
           if (reload) {
             subscribeGridEntityTopics(bridge, app.active_grid);
+          }
+          if (icons_changed) {
+            app.rebuild_pending.store(true);
           }
           refreshActiveTilesFromCache();
         }
         return;
       }
       if (msg.topic == icons_topic) {
-        haBridgeConfig.applyIconUpdate(msg.payload.c_str());
+        if (haBridgeConfig.applyIconUpdate(msg.payload.c_str())) {
+          app.rebuild_pending.store(true);
+        }
         return;
       }
       if (editable_handle_ack(msg.topic.c_str(), msg.payload.c_str(), msg.payload.size())) {
@@ -910,6 +952,7 @@ int main(int argc, char** argv) {
       webAdminServer.handle();
     }
     pairing.service(bridge);
+    serviceGraphRefresh(app);
     process_power_flow_updates();
     process_popup_open();
     process_sensor_popup_queue();

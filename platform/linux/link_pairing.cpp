@@ -188,7 +188,16 @@ void LinkPairingManager::publishPairUnlocked(BridgeWorker& worker, const char* t
 
 void LinkPairingManager::onLinkConnected(bool pair_mode, BridgeWorker& worker) {
   std::lock_guard<std::mutex> lock(mtx_);
-  if (!pair_mode) return;
+  if (!pair_mode) {
+    session_ready_ = false;
+    challenge_pending_ = false;
+    next_seq_ = 1;
+    if (has_key_) {
+      worker.enqueueSubscribe(baseTopicUnlocked() + "/secure/bridge");
+      sendSessionHelloUnlocked(worker);
+    }
+    return;
+  }
 
   // Start a fresh X25519 numeric-comparison pairing attempt over the link.
   ht_crypto::secureZero(&attempt_, sizeof(attempt_));
@@ -226,10 +235,140 @@ void LinkPairingManager::completePairingUnlocked(BridgeWorker& worker) {
   worker.requestReconnect();
 }
 
+bool LinkPairingManager::sealAndPublishUnlocked(BridgeWorker& worker,
+                                                const command_channel::Header& header,
+                                                const uint8_t* body, size_t body_len) {
+  if (!has_key_) return false;
+  const std::string panel_topic = baseTopicUnlocked() + "/secure/panel";
+  std::vector<uint8_t> plaintext(command_channel::kMaxPlaintextLength);
+  std::vector<uint8_t> scratch(command_channel::kMaxPlaintextLength + ht_crypto::kAeadTagSize);
+  std::vector<char> envelope(command_channel::kMaxEnvelopeLength + 1);
+  const size_t pt_len = command_channel::buildPlaintext(
+      header, body, body_len, plaintext.data(), plaintext.size());
+  if (!pt_len) return false;
+  uint8_t nonce[ht_crypto::kAeadNonceSize];
+  secure_random::fill(nonce, sizeof(nonce));
+  const size_t env_len = command_channel::sealEnvelope(
+      keys_.panel_to_bridge, keys_.key_id, nonce, panel_topic.c_str(),
+      plaintext.data(), pt_len, scratch.data(), envelope.data(), envelope.size());
+  ht_crypto::secureZero(plaintext.data(), plaintext.size());
+  ht_crypto::secureZero(scratch.data(), scratch.size());
+  if (!env_len) return false;
+  worker.enqueuePublish(panel_topic, std::string(envelope.data(), env_len), false);
+  return true;
+}
+
+void LinkPairingManager::sendSessionHelloUnlocked(BridgeWorker& worker) {
+  if (!has_key_) return;
+  uint8_t raw_challenge[command_channel::kChallengeSize];
+  secure_random::fill(raw_challenge, sizeof(raw_challenge));
+  ht_crypto::hexEncode(raw_challenge, sizeof(raw_challenge), challenge_, sizeof(challenge_));
+  command_channel::Header header;
+  header.type = command_channel::MessageType::Hello;
+  std::snprintf(header.name, sizeof(header.name), "%s", challenge_);
+  challenge_pending_ = sealAndPublishUnlocked(worker, header, nullptr, 0);
+  std::printf("[SecureCmd] Session hello sent (kid=%s)\n", keys_.key_id);
+}
+
+void LinkPairingManager::publishCommand(const std::string& topic, const std::string& payload,
+                                        BridgeWorker& worker) {
+  std::lock_guard<std::mutex> lock(mtx_);
+  const std::string base = baseTopicUnlocked();
+  const char* leaf = has_key_ ? command_channel::sealedCommandLeaf(topic.c_str(), base.c_str(), base.size())
+                              : nullptr;
+  if (!leaf) {
+    worker.enqueuePublish(topic, payload, false);
+    return;
+  }
+  if (!session_ready_) {
+    held_topic_ = topic;
+    held_payload_ = payload;
+    has_held_ = true;
+    if (!challenge_pending_) sendSessionHelloUnlocked(worker);
+    std::printf("[SecureCmd] Held command '%s' while waiting for Bridge session\n", leaf);
+    return;
+  }
+  command_channel::Header header;
+  header.type = command_channel::MessageType::Command;
+  header.has_session = true;
+  std::memcpy(header.session, session_, sizeof(session_));
+  header.seq = next_seq_++;
+  std::snprintf(header.name, sizeof(header.name), "%s", leaf);
+  const bool ok = sealAndPublishUnlocked(
+      worker, header, reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+  std::printf("[SecureCmd] Sealed command '%s' seq=%u (%s)\n",
+              leaf, static_cast<unsigned>(header.seq), ok ? "sent" : "failed");
+}
+
+bool LinkPairingManager::handleSecureBridgeMessageUnlocked(const std::string& topic,
+                                                           const std::string& payload,
+                                                           BridgeWorker& worker) {
+  const std::string base = baseTopicUnlocked();
+  if (topic != base + "/secure/bridge") return false;
+  if (!has_key_) return true;
+
+  std::vector<uint8_t> plaintext(command_channel::kMaxPlaintextLength);
+  std::vector<uint8_t> scratch(command_channel::kMaxPlaintextLength + ht_crypto::kAeadTagSize);
+  size_t pt_len = 0;
+  const command_channel::OpenResult res = command_channel::openEnvelope(
+      keys_.bridge_to_panel, keys_.key_id, topic.c_str(),
+      payload.c_str(), payload.size(), scratch.data(), plaintext.data(), &pt_len);
+  if (res != command_channel::OpenResult::Ok) {
+    std::printf("[SecureCmd] Bridge secure message ignored (res=%d)\n", static_cast<int>(res));
+    return true;
+  }
+  command_channel::Header header;
+  const uint8_t* body = nullptr;
+  size_t body_len = 0;
+  if (command_channel::parsePlaintext(plaintext.data(), pt_len, header, &body, &body_len)) {
+    if (header.type == command_channel::MessageType::Session) {
+      if (challenge_pending_ && header.has_session && std::strcmp(header.name, challenge_) == 0) {
+        std::memcpy(session_, header.session, sizeof(session_));
+        session_ready_ = true;
+        next_seq_ = 1;
+        challenge_pending_ = false;
+        char status_buf[96];
+        std::snprintf(status_buf, sizeof(status_buf),
+                      "{\"v\":1,\"state\":\"active\",\"kid\":\"%s\"}", keys_.key_id);
+        worker.enqueuePublish(base + "/stat/secure", status_buf, true);
+        std::printf("[SecureCmd] Bridge session established (kid=%s)\n", keys_.key_id);
+        if (has_held_) {
+          const std::string ht = held_topic_;
+          const std::string hp = held_payload_;
+          has_held_ = false;
+          held_topic_.clear();
+          held_payload_.clear();
+          const char* leaf = command_channel::sealedCommandLeaf(ht.c_str(), base.c_str(), base.size());
+          if (leaf) {
+            command_channel::Header ch;
+            ch.type = command_channel::MessageType::Command;
+            ch.has_session = true;
+            std::memcpy(ch.session, session_, sizeof(session_));
+            ch.seq = next_seq_++;
+            std::snprintf(ch.name, sizeof(ch.name), "%s", leaf);
+            sealAndPublishUnlocked(worker, ch, reinterpret_cast<const uint8_t*>(hp.data()), hp.size());
+            std::printf("[SecureCmd] Flushed held command '%s'\n", leaf);
+          }
+        }
+      }
+    } else if (header.type == command_channel::MessageType::Rekey) {
+      session_ready_ = false;
+      challenge_pending_ = false;
+      next_seq_ = 1;
+      std::printf("[SecureCmd] Bridge asked for rekey; sending new hello\n");
+      sendSessionHelloUnlocked(worker);
+    }
+  }
+  ht_crypto::secureZero(plaintext.data(), plaintext.size());
+  ht_crypto::secureZero(scratch.data(), scratch.size());
+  return true;
+}
+
 bool LinkPairingManager::handleInboundMessage(const std::string& topic,
                                               const std::string& payload,
                                               BridgeWorker& worker) {
   std::lock_guard<std::mutex> lock(mtx_);
+  if (handleSecureBridgeMessageUnlocked(topic, payload, worker)) return true;
   const std::string expected_topic = baseTopicUnlocked() + "/pair/bridge";
   if (topic != expected_topic) return false;
   if (!attempt_active_) return true;

@@ -46,6 +46,8 @@ static lv_area_t sensor_graph_box(const Tile& tile) { return tile_graph_box::box
 // points (one padding lookup per point) while it redraws.
 struct SensorGraphArea {
   lv_obj_t* icon = nullptr;
+  uint32_t fallback_rgb = 0;
+  bool has_fallback = false;
   uint8_t* masks = nullptr;  // the area's, then the line's
   size_t capacity = 0;
   int16_t* tops = nullptr;
@@ -97,7 +99,8 @@ static void sensor_graph_area_cb(lv_event_t* e) {
   if (!layer || !series || !frame || !area) return;
   const ui_theme::SurfaceScope surface = tile_surface::scope(chart);
   const lv_color_t line_color =
-      area->icon ? lv_obj_get_style_text_color(area->icon, LV_PART_MAIN) : lv_color_hex(ui_theme::text());
+      area->icon ? lv_obj_get_style_text_color(area->icon, LV_PART_MAIN)
+                 : lv_color_hex(area->has_fallback ? area->fallback_rgb : ui_theme::text());
   // Set while drawing (lv_chart_set_series_color would invalidate): the
   // color update path compares against it.
   series->color = line_color;
@@ -504,6 +507,13 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
       lv_chart_set_all_value(chart, series, LV_CHART_POINT_NONE);
       auto* area = new SensorGraphArea();
       area->icon = icon_lbl;
+      if (tile.icon_colors.length()) {
+        uint32_t fixed_rgb = 0;
+        if (tile_icon_colors::resolve(tile.icon_colors.c_str(), "", nullptr, fixed_rgb)) {
+          area->fallback_rgb = fixed_rgb & 0xFFFFFFu;
+          area->has_fallback = true;
+        }
+      }
       lv_obj_add_event_cb(chart, sensor_graph_area_cb,
                           static_cast<lv_event_code_t>(LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS), area);
       lv_obj_add_event_cb(chart, sensor_graph_delete_cb, LV_EVENT_DELETE, area);
