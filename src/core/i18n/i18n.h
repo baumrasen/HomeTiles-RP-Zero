@@ -1150,6 +1150,8 @@ struct LocaleProfile {
   const char* vacuum_states[8];
   // The Power flow tile (types/power_flow), PowerFlowLabel order.
   const char* power_flow_labels[9];
+  // The Buffer tank tile (types/buffer_tank), BufferTankLabel order.
+  const char* buffer_tank_labels[6];
 
   // Shared Web Admin entity picker (tiles/entity-picker.js). Order: choose,
   // search, no match ({query}), load failed, try again, clear, none available,
@@ -1232,6 +1234,17 @@ enum class PowerFlowLabel : uint8_t {
   InvertSign,
   Count,
 };
+// Index into LocaleProfile::buffer_tank_labels.
+enum class BufferTankLabel : uint8_t {
+  Type,
+  Level,
+  Temp1,
+  Temp2,
+  Temp3,
+  Temp4,
+  Count,
+};
+static_assert(static_cast<int>(BufferTankLabel::Count) == 6, "LocaleProfile::buffer_tank_labels size");
 // Index into LocaleProfile::calendar_labels.
 enum class CalendarLabel : uint8_t {
   TypeCalendar,
@@ -1352,6 +1365,7 @@ const char* weather_tomorrow_label(const char* language_code);
 // entity's value" option.
 const char* weather_sensor_label(const char* language_code, uint8_t index);
 const char* power_flow_label(const char* language_code, PowerFlowLabel label);
+const char* buffer_tank_label(const char* language_code, BufferTankLabel label);
 const char* vacuum_label(const char* language_code, VacuumLabel label);
 // A Home Assistant vacuum state ("cleaning", ...) as shown; an unknown one as
 // "unknown".

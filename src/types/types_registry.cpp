@@ -18,6 +18,7 @@
 #include "src/types/text/renderer.h"
 #include "src/types/energy/renderer.h"
 #include "src/types/power_flow/renderer.h"
+#include "src/types/buffer_tank/renderer.h"
 #include "src/types/vacuum/vacuum_tile.h"
 #include "src/types/weather/renderer.h"
 #include "src/types/media/renderer.h"
@@ -39,6 +40,7 @@
 #include "src/types/text/web_handler.h"
 #include "src/types/energy/web_handler.h"
 #include "src/types/power_flow/web_handler.h"
+#include "src/types/buffer_tank/web_handler.h"
 #include "src/types/weather/web_handler.h"
 #include "src/types/media/web_handler.h"
 #include "src/types/climate/web_handler.h"
@@ -61,6 +63,7 @@
 #include "src/types/text/web_html.h"
 #include "src/types/energy/web_html.h"
 #include "src/types/power_flow/web_html.h"
+#include "src/types/buffer_tank/web_html.h"
 #include "src/types/weather/web_html.h"
 #include "src/types/media/web_html.h"
 #include "src/types/climate/web_html.h"
@@ -82,6 +85,7 @@
 #include "src/types/text/web_scripts.h"
 #include "src/types/energy/web_scripts.h"
 #include "src/types/power_flow/web_scripts.h"
+#include "src/types/buffer_tank/web_scripts.h"
 #include "src/types/weather/web_scripts.h"
 #include "src/types/media/web_scripts.h"
 #include "src/types/climate/web_scripts.h"
@@ -104,6 +108,7 @@
 #include "src/types/text/web_styles.h"
 #include "src/types/energy/web_styles.h"
 #include "src/types/power_flow/web_styles.h"
+#include "src/types/buffer_tank/web_styles.h"
 #include "src/types/weather/web_styles.h"
 #include "src/types/media/web_styles.h"
 #include "src/types/climate/web_styles.h"
@@ -263,6 +268,16 @@ lv_obj_t* render_power_flow_wrapper(lv_obj_t* parent,
                                      GridType grid_type,
                                      scene_publish_cb_t) {
   return render_power_flow_tile(parent, col, row, tile, index, grid_type);
+}
+
+lv_obj_t* render_buffer_tank_wrapper(lv_obj_t* parent,
+                                      int col,
+                                      int row,
+                                      const Tile& tile,
+                                      uint8_t index,
+                                      GridType grid_type,
+                                      scene_publish_cb_t) {
+  return render_buffer_tank_tile(parent, col, row, tile, index, grid_type);
 }
 
 lv_obj_t* render_media_wrapper(lv_obj_t* parent,
@@ -430,6 +445,11 @@ bool apply_power_flow_wrapper(WebServer& server, Tile& tile, const TileTypeApply
   return true;
 }
 
+bool apply_buffer_tank_wrapper(WebServer& server, Tile& tile, const TileTypeApplyContext&) {
+  apply_buffer_tank_fields_from_request(server, tile);
+  return true;
+}
+
 bool apply_media_wrapper(WebServer& server, Tile& tile, const TileTypeApplyContext&) {
   apply_media_fields_from_request(server, tile);
   return true;
@@ -530,6 +550,10 @@ void append_energy_fields_wrapper(String& html, const TileTypeWebContext& ctx) {
 
 void append_power_flow_fields_wrapper(String& html, const TileTypeWebContext& ctx) {
   append_power_flow_fields_html(html, safeString(ctx.tab_id));
+}
+
+void append_buffer_tank_fields_wrapper(String& html, const TileTypeWebContext& ctx) {
+  append_buffer_tank_fields_html(html, safeString(ctx.tab_id));
 }
 
 void append_media_fields_wrapper(String& html, const TileTypeWebContext& ctx) {
@@ -665,6 +689,24 @@ const TileTypeDescriptor kTileTypes[] = {
     append_power_flow_fields_wrapper,
     append_power_flow_styles,
     append_power_flow_scripts
+  },
+  {
+    TILE_BUFFER_TANK,
+    "Pufferspeicher",
+    "buffer-tank",
+    "buffer_tank",
+    "buffer_tank",
+    nullptr,
+    "loadBufferTankFields",
+    "saveBufferTankFields",
+    "resetBufferTankFields",
+    0x2A2A2A,
+    false,
+    render_buffer_tank_wrapper,
+    apply_buffer_tank_wrapper,
+    append_buffer_tank_fields_wrapper,
+    append_buffer_tank_styles,
+    append_buffer_tank_scripts
   },
   {
     TILE_WEATHER,
@@ -1098,6 +1140,7 @@ static const char* localized_tile_type_label(const TileTypeDescriptor& entry) {
     case TILE_BINARY_SENSOR: return i18n::binary_sensor_label(language, 0);
     case TILE_ENERGY: return tr.tile_type_energy;
     case TILE_POWER_FLOW: return i18n::power_flow_label(language, i18n::PowerFlowLabel::Type);
+    case TILE_BUFFER_TANK: return i18n::buffer_tank_label(language, i18n::BufferTankLabel::Type);
     case TILE_WEATHER: return tr.tile_type_weather;
     case TILE_SCENE: return tr.tile_type_scene;
     case TILE_FOLDER: return tr.tile_type_folder;

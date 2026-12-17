@@ -129,6 +129,7 @@ add_library(hometiles_linux_core STATIC
   runtime_config.cpp
   runtime_bridge.cpp
   weather_detail_tile.cpp
+  weather_icon_packs.cpp
   link_pairing.cpp
   bridge_worker.cpp
   web_server_linux.cpp
@@ -212,6 +213,7 @@ add_library(hometiles_linux_core STATIC
   "${HOMETILES_REPO_ROOT}/src/types/weather/weather_icons.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/weather/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/power_flow/renderer.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/buffer_tank/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/energy/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/types_registry.cpp"
   "${HOMETILES_REPO_ROOT}/src/web/server/web_admin.cpp"

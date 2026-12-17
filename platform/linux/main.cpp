@@ -18,6 +18,7 @@
 #include "runtime_bridge.h"
 #include "runtime_config.h"
 #include "weather_detail_tile.h"
+#include "weather_icon_packs.h"
 #include "web_server_linux.h"
 
 #include "src/core/config/config_manager.h"
@@ -55,6 +56,7 @@
 #include "src/types/navigate/renderer.h"
 #include "src/types/power_flow/flow_updates.h"
 #include "src/types/power_flow/renderer.h"
+#include "src/types/buffer_tank/renderer.h"
 #include "src/types/scene/renderer.h"
 #include "src/types/sensor/renderer.h"
 #include "src/types/switch/renderer.h"
@@ -459,6 +461,9 @@ lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
     case TILE_POWER_FLOW:
       obj = render_power_flow_tile(parent, col, row, tile, index, GridType::TAB0);
       break;
+    case TILE_BUFFER_TANK:
+      obj = render_buffer_tank_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
     case TILE_ENERGY:
       obj = render_energy_tile(parent, col, row, tile, index, GridType::TAB0);
       break;
@@ -703,6 +708,7 @@ int main(int argc, char** argv) {
   Device::init();
   Device::initLittleFS();
   mdi_icon_store::begin();
+  hometiles_linux::WeatherIconPacks::instance().init();
 
   const bool has_config = configManager.load();
   haBridgeConfig.load();

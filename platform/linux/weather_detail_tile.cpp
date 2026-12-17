@@ -1,4 +1,5 @@
 #include "weather_detail_tile.h"
+#include "weather_icon_packs.h"
 
 #include <ArduinoJson.h>
 
@@ -43,6 +44,7 @@ struct DetailDayRow {
   lv_obj_t* day_label = nullptr;
   lv_obj_t* temp_label = nullptr;
   lv_obj_t* icons[kQuarterSlots] = {};
+  lv_obj_t* icon_imgs[kQuarterSlots] = {};
   lv_obj_t* rain_label = nullptr;
   lv_obj_t* wind_badge = nullptr;
   lv_obj_t* wind_label = nullptr;
@@ -352,6 +354,13 @@ lv_obj_t* renderWeatherDetailTile(lv_obj_t* parent, int col, int row,
       lv_label_set_text(ic, "");
       lv_obj_set_style_text_color(ic, lv_color_hex(ui_theme::text()), 0);
       dr.icons[q] = ic;
+
+      lv_obj_t* img = lv_image_create(mid);
+      lv_obj_set_size(img, 48, 48);
+      lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+      lv_obj_add_flag(img, LV_OBJ_FLAG_EVENT_BUBBLE);
+      lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
+      dr.icon_imgs[q] = img;
     }
 
     // Bottom line: Rain % / mm (left, sky blue) + Wind / Warning badge (right).
@@ -556,8 +565,18 @@ void applyWeatherDetailPayload(uint8_t index, const Tile& tile, const std::strin
         if (q == 3 && qicon.length()) {
           qicon = weather_icons::at_night(qicon);
         }
-        const String glyph = qicon.length() ? weather_icons::text(qicon, icon_style) : String();
-        lv_label_set_text(dr.icons[q], glyph.c_str());
+        const lv_image_dsc_t* pack_dsc =
+            qicon.length() ? WeatherIconPacks::instance().findIcon(qicon.c_str()) : nullptr;
+        if (pack_dsc && dr.icon_imgs[q]) {
+          lv_obj_add_flag(dr.icons[q], LV_OBJ_FLAG_HIDDEN);
+          lv_image_set_src(dr.icon_imgs[q], pack_dsc);
+          lv_obj_remove_flag(dr.icon_imgs[q], LV_OBJ_FLAG_HIDDEN);
+        } else {
+          if (dr.icon_imgs[q]) lv_obj_add_flag(dr.icon_imgs[q], LV_OBJ_FLAG_HIDDEN);
+          lv_obj_remove_flag(dr.icons[q], LV_OBJ_FLAG_HIDDEN);
+          const String glyph = qicon.length() ? weather_icons::text(qicon, icon_style) : String();
+          lv_label_set_text(dr.icons[q], glyph.c_str());
+        }
       }
 
       // Precipitation: "<prob>% / <mm>mm" or "<mm> mm".

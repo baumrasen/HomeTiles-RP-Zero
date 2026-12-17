@@ -191,6 +191,13 @@ function maybeFillTitleFromWeather(tab) {
   // The device's filled weather icon as SVG layers (admin-icons.js); single
   // draws every layer in the label color (an icon color the user chose).
   function weatherIconSvg(name, single) {
+    const pack = (typeof window !== 'undefined' && window.HOMETILES_WEATHER_ICON_PACK)
+      ? window.HOMETILES_WEATHER_ICON_PACK : '';
+    if (pack && name) {
+      return '<img class="weather-icon-svg" src="/api/weather-icon-packs/icon?name=' +
+        encodeURIComponent(name) + '&pack=' + encodeURIComponent(pack) +
+        '" alt="" style="width:1em;height:1em;object-fit:contain;display:block;" />';
+    }
     const entry = WEATHER_ICONS[name];
     if (!entry) return '';
     return '<svg class="weather-icon-svg" viewBox="0 0 24 24" aria-hidden="true">' +

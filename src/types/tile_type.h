@@ -35,7 +35,9 @@ enum TileType : uint8_t {
   TILE_POWER_FLOW = 28,
   TILE_VACUUM = 29,
   // Voice timers (types/timer): no entity, the panel's Home Assistant timers.
-  TILE_TIMER = 30
+  TILE_TIMER = 30,
+  // Thermal buffer tank (types/buffer_tank): charge level + 3..4 temperature sensors.
+  TILE_BUFFER_TANK = 31
 };
 
 static constexpr bool isRetiredTileType(TileType type) {

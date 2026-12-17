@@ -1,4 +1,9 @@
 #include "src/web/server/web_admin.h"
+#if defined(DEVICE_LINUX_RPZ)
+#include <fstream>
+#include "platform/linux/weather_icon_packs.h"
+#include "src/ui/tabs/tiles/tab_tiles_unified.h"
+#endif
 
 #include <esp_heap_caps.h>
 
@@ -218,6 +223,58 @@ bool WebAdminServer::start() {
     server.on("/api/status", guarded([this]() { this->handleStatus(); }));
     server.on("/api/language", HTTP_GET,
               guarded([this]() { this->handleLanguage(); }));
+#if defined(DEVICE_LINUX_RPZ)
+    server.on("/api/weather-icon-packs", HTTP_GET, guarded([this]() {
+      auto& packs = hometiles_linux::WeatherIconPacks::instance();
+      String out = "{\"active\":\"";
+      out += packs.activePack().c_str();
+      out += "\",\"packs\":[";
+      const auto list = packs.listPacks();
+      for (size_t i = 0; i < list.size(); ++i) {
+        if (i) out += ",";
+        out += "\"";
+        out += list[i].c_str();
+        out += "\"";
+      }
+      out += "]}";
+      server.send(200, "application/json", out);
+    }));
+    server.on("/api/weather-icon-packs", HTTP_POST, guarded([this]() {
+      const String pack = server.hasArg("pack") ? server.arg("pack") : String();
+      if (!hometiles_linux::WeatherIconPacks::instance().setActivePack(pack.c_str())) {
+        server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid weather icon pack\"}");
+        return;
+      }
+      tiles_request_reload_all();
+      server.send(200, "application/json", "{\"success\":true}");
+    }));
+    server.on("/api/weather-icon-packs/icon", HTTP_GET, guarded([this]() {
+      const String name = server.hasArg("name") ? server.arg("name") : String();
+      const std::string path = hometiles_linux::WeatherIconPacks::instance().findIconPath(name.c_str());
+      if (path.empty()) {
+        server.send(404, "text/plain", "Not found");
+        return;
+      }
+      std::ifstream in(path, std::ios::binary | std::ios::ate);
+      if (!in) {
+        server.send(404, "text/plain", "Not found");
+        return;
+      }
+      const std::streamsize sz = in.tellg();
+      if (sz <= 0 || sz > 512 * 1024) {
+        server.send(404, "text/plain", "Not found");
+        return;
+      }
+      in.seekg(0, std::ios::beg);
+      std::string bytes(static_cast<size_t>(sz), '\0');
+      if (!in.read(bytes.data(), sz)) {
+        server.send(500, "text/plain", "Read error");
+        return;
+      }
+      server.sendHeader("Cache-Control", "public, max-age=3600");
+      server.send_P(200, "image/png", bytes.data(), bytes.size());
+    }));
+#endif
     server.on("/api/tiles", HTTP_GET,
               guarded([this]() { this->handleGetTiles(); }));
     server.on("/api/tiles", HTTP_POST,

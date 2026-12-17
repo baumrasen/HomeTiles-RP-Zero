@@ -514,7 +514,7 @@ void WebAdminServer::handleGetTiles() {
       appendJsonEscaped(out, tile.weather_humidity_sensor);
       out += "\"";
     }
-    if (tile.type == TILE_POWER_FLOW) {
+    if (tile.type == TILE_POWER_FLOW || tile.type == TILE_BUFFER_TANK) {
       out += ",\"flow_entities\":\"";
       appendJsonEscaped(out, tile.flow_entities);
       out += "\"";

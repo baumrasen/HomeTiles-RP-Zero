@@ -406,7 +406,8 @@ static constexpr size_t kFlowEntityLinesMax = 12;
 // The types that keep Tile::flow_entities. A Camera tile's record is its list
 // of entries (types/camera/camera_entries.h).
 static constexpr bool tileKeepsFlowEntities(int type) {
-  return type == TILE_POWER_FLOW || type == TILE_VACUUM || type == TILE_CAMERA;
+  return type == TILE_POWER_FLOW || type == TILE_VACUUM || type == TILE_CAMERA ||
+         type == TILE_BUFFER_TANK;
 }
 
 static inline void normalizeFlowEntities(Tile& tile) {

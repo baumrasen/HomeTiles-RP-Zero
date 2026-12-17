@@ -67,6 +67,7 @@
 /* Widgets & decoders used by HomeTiles */
 #define LV_USE_SNAPSHOT 1
 #define LV_USE_TJPGD 1
+#define LV_USE_LODEPNG 1
 #define LV_USE_ARC 1
 #define LV_USE_BAR 1
 #define LV_USE_BUTTON 1

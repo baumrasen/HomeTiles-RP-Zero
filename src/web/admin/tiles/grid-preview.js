@@ -1144,6 +1144,11 @@
       } else {
         el.classList.remove('power-flow-tile', 'power-flow-no-card');
       }
+      if (previewKind === 'buffer_tank' && typeof applyBufferTankPreview === 'function') {
+        applyBufferTankPreview(el, tile, sensorMeta);
+      } else {
+        el.querySelectorAll(':scope > .buffer-tank-preview').forEach(node => node.remove());
+      }
       if (typeof applyTileRulesTint === 'function') {
         applyTileRulesTint(el, typeValue, tile.icon_colors, tile.sensor_entity || '', sensorMeta);
       }

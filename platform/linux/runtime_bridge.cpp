@@ -1,5 +1,6 @@
 #include "runtime_bridge.h"
 #include "weather_detail_tile.h"
+#include "weather_icon_packs.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -38,6 +39,7 @@
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/tiles/runtime/tile_rule_icon.h"
 #include "src/types/binary_sensor/renderer.h"
+#include "src/types/buffer_tank/renderer.h"
 #include "src/types/climate/renderer.h"
 #include "src/types/climate/state.h"
 #include "src/types/climate/visuals.h"
@@ -83,6 +85,7 @@ uint32_t g_last_media_cmd_ms = 0;
 
 std::vector<SensorTileWidgets> g_linux_tab0_sensors(TILES_PER_GRID);
 std::vector<WeatherTileWidgets> g_linux_tab0_weather(TILES_PER_GRID);
+std::vector<lv_obj_t*> g_linux_weather_pack_imgs(TILES_PER_GRID, nullptr);
 std::vector<SwitchTileWidgets> g_linux_tab0_switches(TILES_PER_GRID);
 std::vector<SwitchState> g_linux_tab0_switch_states(TILES_PER_GRID);
 std::vector<ClimateTileWidgets> g_linux_tab0_climate(TILES_PER_GRID);
@@ -379,14 +382,38 @@ void applyWeatherToSlot(uint8_t index, const Tile& tile, const std::string& payl
   const bool colored = weatherColoredIcons(tile);
 
   if (w.icon_label) {
-    if (icon_name.length()) {
-      const String glyph = weather_icons::text(
-          icon_name, colored ? weather_icons::Style::Colored : weather_icons::Style::Outline);
-      if (glyph.length()) {
-        lv_label_set_text(w.icon_label, glyph.c_str());
-        const uint32_t tint = colored ? weather_icons::tint(icon_name) : ui_theme::icon();
-        tile_icon_disc::set_icon_color(w.icon_label, lv_color_hex(tint ? tint : ui_theme::text()));
+    if (icon_name.length() || cond.length()) {
+      const lv_image_dsc_t* pack_dsc =
+          icon_name.length() ? hometiles_linux::WeatherIconPacks::instance().findIcon(icon_name.c_str()) : nullptr;
+      if (!pack_dsc && cond.length()) {
+        pack_dsc = hometiles_linux::WeatherIconPacks::instance().findIcon(cond.c_str());
+      }
+      if (pack_dsc) {
+        lv_obj_t*& img = g_linux_weather_pack_imgs[index];
+        if (!img) {
+          img = lv_image_create(lv_obj_get_parent(w.icon_label));
+          lv_obj_set_size(img, 48, 48);
+          lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+          lv_obj_add_flag(img, LV_OBJ_FLAG_EVENT_BUBBLE);
+        }
+        lv_label_set_text(w.icon_label, "");
         tile_icon_disc::set_icon_hidden(w.icon_label, false);
+        lv_image_set_src(img, pack_dsc);
+        lv_obj_t* anchor = tile_icon_disc::disc_of(w.icon_label);
+        lv_obj_align_to(img, anchor ? anchor : w.icon_label, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
+      } else {
+        if (g_linux_weather_pack_imgs[index]) {
+          lv_obj_add_flag(g_linux_weather_pack_imgs[index], LV_OBJ_FLAG_HIDDEN);
+        }
+        const String glyph = weather_icons::text(
+            icon_name, colored ? weather_icons::Style::Colored : weather_icons::Style::Outline);
+        if (glyph.length()) {
+          lv_label_set_text(w.icon_label, glyph.c_str());
+          const uint32_t tint = colored ? weather_icons::tint(icon_name) : ui_theme::icon();
+          tile_icon_disc::set_icon_color(w.icon_label, lv_color_hex(tint ? tint : ui_theme::text()));
+          tile_icon_disc::set_icon_hidden(w.icon_label, false);
+        }
       }
     }
   }
@@ -535,6 +562,7 @@ void resetTileWidgetSlots(const TileGridConfig* active_grid) {
   g_build_grid = active_grid;
   g_linux_tab0_sensors.assign(TILES_PER_GRID, SensorTileWidgets{});
   g_linux_tab0_weather.assign(TILES_PER_GRID, WeatherTileWidgets{});
+  g_linux_weather_pack_imgs.assign(TILES_PER_GRID, nullptr);
   g_linux_tab0_switches.assign(TILES_PER_GRID, SwitchTileWidgets{});
   g_linux_tab0_switch_states.assign(TILES_PER_GRID, SwitchState{});
   g_linux_tab0_climate.assign(TILES_PER_GRID, ClimateTileWidgets{});
@@ -555,6 +583,7 @@ void applySensorStateUpdate(const std::string& entity_id, const std::string& pay
   g_entity_payload_cache[entity_id] = payload;
   haBridgeConfig.updateSensorValue(String(entity_id.c_str()), String(payload.c_str()));
   power_flow_entity_changed(entity_id.c_str());
+  buffer_tank_entity_changed(entity_id.c_str(), payload.c_str());
 
   const String unit = haBridgeConfig.findSensorUnit(String(entity_id.c_str()));
   queue_sensor_popup_value(entity_id.c_str(), payload.c_str(), unit.c_str());
@@ -763,7 +792,11 @@ void collectGridEntities(const TileGridConfig& grid,
       if (tile.weather_humidity_sensor.length()) {
         pushUniqueEntity(sensor_entities, std::string(tile.weather_humidity_sensor.c_str()));
       }
-    } else if (tile.type == TILE_POWER_FLOW && tile.flow_entities.length()) {
+    } else if ((tile.type == TILE_POWER_FLOW || tile.type == TILE_BUFFER_TANK) &&
+               (tile.flow_entities.length() || tile.sensor_entity.length())) {
+      if (tile.type == TILE_BUFFER_TANK && tile.sensor_entity.length()) {
+        pushUniqueEntity(sensor_entities, std::string(tile.sensor_entity.c_str()));
+      }
       const std::string raw(tile.flow_entities.c_str());
       size_t start = 0;
       while (start <= raw.size()) {

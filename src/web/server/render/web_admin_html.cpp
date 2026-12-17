@@ -1,5 +1,8 @@
 #include "src/types/value/value_control.h"
 #include "src/web/server/web_admin.h"
+#if defined(DEVICE_LINUX_RPZ)
+#include "platform/linux/weather_icon_packs.h"
+#endif
 #include "src/web/server/web_admin_utils.h"
 #include "src/web/server/render/tile_icon_colors_html.h"
 #include <WiFi.h>
@@ -2242,7 +2245,38 @@ data-dhcp-note=")html";
 <select id="locale_date_format" name="locale_date_format">)html";
   html += buildGlobalDateFormatOptionsHtml(cfg.global_date_format, tr);
   html += R"html(</select>
-</div>
+</div>)html";
+#if defined(DEVICE_LINUX_RPZ)
+  {
+    auto& iconPacks = hometiles_linux::WeatherIconPacks::instance();
+    const std::string activePack = iconPacks.activePack();
+    const auto packList = iconPacks.listPacks();
+    html += R"html(
+<div>
+<label for="weather_icon_pack">)html";
+    appendHtmlEscaped(html, tr.tile_type_weather);
+    html += R"html( Icons</label>
+<select id="weather_icon_pack" name="weather_icon_pack" onchange="fetch('/api/weather-icon-packs',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'pack='+encodeURIComponent(this.value)}).then(()=>location.reload())">
+<option value="")html";
+    if (activePack.empty()) html += " selected";
+    html += ">Standard</option>";
+    for (const auto& p : packList) {
+      html += "<option value=\"";
+      appendHtmlEscaped(html, p.c_str());
+      html += "\"";
+      if (p == activePack) html += " selected";
+      html += ">";
+      appendHtmlEscaped(html, p.c_str());
+      html += "</option>";
+    }
+    html += R"html(</select>
+<script>window.HOMETILES_WEATHER_ICON_PACK=")html";
+    appendHtmlEscaped(html, activePack.c_str());
+    html += R"html(";</script>
+</div>)html";
+  }
+#endif
+  html += R"html(
 <div>
 <label for="locale_week_start">)html";
   appendHtmlEscaped(html, tr.week_start_label);

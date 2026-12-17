@@ -437,6 +437,17 @@
     } else {
       tileElem.classList.remove('power-flow-tile', 'power-flow-no-card');
     }
+    if (previewKind === 'buffer_tank' && typeof applyBufferTankPreview === 'function') {
+      applyBufferTankPreview(tileElem, {
+        sensor_entity: String(document.getElementById(prefix + '_buffer_level_entity')?.value || '').trim(),
+        flow_entities: bufferTankRecordFromInputs(prefix),
+        span_w: tileSpan('span_w'),
+        span_h: tileSpan('span_h'),
+        title
+      }, sensorMetaCache);
+    } else {
+      tileElem.querySelectorAll(':scope > .buffer-tank-preview').forEach(node => node.remove());
+    }
     if (typeof applyTileRulesTint === 'function' && typeof collectIconColorRecord === 'function' &&
         typeof iconColorOwnEntity === 'function') {
       applyTileRulesTint(tileElem, type, collectIconColorRecord(prefix), iconColorOwnEntity(prefix, String(type)), sensorMetaCache);

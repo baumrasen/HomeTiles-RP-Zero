@@ -2626,6 +2626,7 @@ static const LocaleProfile kLocaleDe = {
     {"Staubsauger", "Staubsauger-Entität", "Reinigen", "Pausieren", "Dock", "Stopp", "Saugkraft", "Räume", "Finden", "Spot", "nur diese Stelle", "der Sauger piept", "%u saugen", "Popup", "Karte links", "Karte Mitte", "Karte"},
     {"Saugt", "Angedockt", "Bereit", "Pausiert", "Fährt zum Dock", "Fehler", "Nicht verfügbar", "Unbekannt"},
     {"Leistungsfluss", "Solarleistung", "Netzleistung", "Batterieleistung", "Batterieladung", "Hausverbrauch", "Titel und Icon anzeigen", "Karte anzeigen", "Vorzeichen umkehren"},
+    {"Pufferspeicher", "Ladezustand (%)", "Fühler 1 (oben)", "Fühler 2", "Fühler 3", "Fühler 4 (unten)"},
     {"Entität wählen", "Suchen", "Keine Entität passt zu „{query}“",
      "Die Entitäten konnten nicht geladen werden. Die gewählte Entität bleibt erhalten.",
      "Erneut versuchen", "Leeren", "Keine Entität verfügbar",
@@ -2761,6 +2762,7 @@ static const LocaleProfile kLocaleEn = {
     {"Vacuum", "Vacuum entity", "Clean", "Pause", "Dock", "Stop", "Suction", "Rooms", "Locate", "Spot", "only this spot", "the vacuum beeps", "Clean %u", "Popup", "Map left", "Map centre", "Map"},
     {"Cleaning", "Docked", "Idle", "Paused", "Returning", "Error", "Unavailable", "Unknown"},
     {"Power flow", "Solar power", "Grid power", "Battery power", "Battery charge", "Home power", "Show title and icon", "Show card", "Invert sign"},
+    {"Buffer tank", "Charge level (%)", "Sensor 1 (top)", "Sensor 2", "Sensor 3", "Sensor 4 (bottom)"},
     {"Choose an entity", "Search", "No entity matches “{query}”",
      "Could not load the entities. The chosen entity stays as it is.",
      "Try again", "Clear", "No entity available",
@@ -2901,6 +2903,7 @@ static const LocaleProfile kLocaleFr = {
     {"Aspirateur", "Entité aspirateur", "Nettoyer", "Pause", "Base", "Arrêt", "Puissance", "Pièces", "Localiser", "Spot", "seulement cet endroit", "l'aspirateur émet un bip", "Nettoyer %u", "Popup", "Carte à gauche", "Carte au centre", "Carte"},
     {"Nettoie", "Sur la base", "Inactif", "En pause", "Retour à la base", "Erreur", "Indisponible", "Inconnu"},
     {"Flux de puissance", "Puissance solaire", "Puissance réseau", "Puissance batterie", "Charge batterie", "Consommation maison", "Afficher le titre et l’icône", "Afficher la carte", "Inverser le signe"},
+    {"Ballon tampon", "Niveau de charge (%)", "Sonde 1 (haut)", "Sonde 2", "Sonde 3", "Sonde 4 (bas)"},
     {"Choisir une entité", "Rechercher", "Aucune entité ne correspond à « {query} »",
      "Impossible de charger les entités. L’entité choisie reste inchangée.",
      "Réessayer", "Effacer", "Aucune entité disponible",
@@ -7046,6 +7049,7 @@ static const LocaleProfile kLocalePl = {
     {"Odkurzacz", "Encja odkurzacza", "Sprzątaj", "Pauza", "Stacja", "Stop", "Moc ssania", "Pokoje", "Znajdź", "Punkt", "tylko to miejsce", "odkurzacz piszczy", "Sprzątaj %u", "Okno", "Mapa z lewej", "Mapa na środku", "Mapa"},
     {"Sprząta", "W stacji", "Bezczynny", "Wstrzymany", "Wraca do stacji", "Błąd", "Niedostępny", "Nieznany"},
     {"Przepływ mocy", "Moc solarna", "Moc sieci", "Moc baterii", "Naładowanie baterii", "Zużycie domu", "Pokaż tytuł i ikonę", "Pokaż kartę", "Odwróć znak"},
+    {"Bufor ciepła", "Poziom naładowania (%)", "Czujnik 1 (góra)", "Czujnik 2", "Czujnik 3", "Czujnik 4 (dół)"},
     {"Wybierz encję", "Szukaj", "Żadna encja nie pasuje do „{query}”",
      "Nie udało się wczytać encji. Wybrana encja pozostaje bez zmian.",
      "Spróbuj ponownie", "Wyczyść", "Brak dostępnych encji",
@@ -7113,6 +7117,7 @@ static const LocaleProfile kLocaleCs = {
     {"Vysavač", "Entita vysavače", "Uklidit", "Pozastavit", "Stanice", "Stop", "Sací výkon", "Místnosti", "Najít", "Bod", "jen toto místo", "vysavač pípá", "Uklidit %u", "Okno", "Mapa vlevo", "Mapa uprostřed", "Mapa"},
     {"Uklízí", "V základně", "Nečinný", "Pozastaveno", "Vrací se", "Chyba", "Nedostupné", "Neznámé"},
     {"Tok výkonu", "Solární výkon", "Výkon sítě", "Výkon baterie", "Nabití baterie", "Spotřeba domu", "Zobrazit název a ikonu", "Zobrazit kartu", "Obrátit znaménko"},
+    {"Akumulační nádrž", "Úroveň nabití (%)", "Čidlo 1 (horní)", "Čidlo 2", "Čidlo 3", "Čidlo 4 (dolní)"},
     {"Vybrat entitu", "Hledat", "Žádná entita neodpovídá „{query}“",
      "Entity se nepodařilo načíst. Vybraná entita zůstane beze změny.",
      "Zkusit znovu", "Vymazat", "Žádné dostupné entity",
@@ -7248,6 +7253,7 @@ static const LocaleProfile kLocaleEs = {
     {"Aspiradora", "Entidad de aspiradora", "Limpiar", "Pausar", "Base", "Parar", "Potencia", "Habitaciones", "Localizar", "Punto", "solo este punto", "la aspiradora pita", "Limpiar %u", "Popup", "Mapa a la izquierda", "Mapa en el centro", "Mapa"},
     {"Limpiando", "En la base", "Inactiva", "En pausa", "Volviendo", "Error", "No disponible", "Desconocido"},
     {"Flujo de potencia", "Potencia solar", "Potencia de red", "Potencia de batería", "Carga de batería", "Consumo de la casa", "Mostrar título e icono", "Mostrar tarjeta", "Invertir signo"},
+    {"Depósito de inercia", "Nivel de carga (%)", "Sensor 1 (superior)", "Sensor 2", "Sensor 3", "Sensor 4 (inferior)"},
     {"Elige una entidad", "Buscar", "Ninguna entidad coincide con “{query}”",
      "No se pudieron cargar las entidades. La entidad elegida no cambia.",
      "Reintentar", "Borrar", "No hay entidades disponibles",
@@ -7393,6 +7399,7 @@ static const LocaleProfile kLocaleSk = {
     {"Vysávač", "Entita vysávača", "Upratať", "Pozastaviť", "Stanica", "Stop", "Sací výkon", "Miestnosti", "Nájsť", "Bod", "len toto miesto", "vysávač pípa", "Upratať %u", "Okno", "Mapa vľavo", "Mapa v strede", "Mapa"},
     {"Upratuje", "V stanici", "Nečinný", "Pozastavené", "Vracia sa", "Chyba", "Nedostupné", "Neznáme"},
     {"Tok výkonu", "Solárny výkon", "Výkon siete", "Výkon batérie", "Nabitie batérie", "Spotreba domu", "Zobraziť názov a ikonu", "Zobraziť kartu", "Obrátiť znamienko"},
+    {"Akumulačná nádrž", "Úroveň nabitia (%)", "Snímač 1 (horný)", "Snímač 2", "Snímač 3", "Snímač 4 (dolný)"},
     {"Vyberte entitu", "Hľadať", "Žiadna entita sa nezhoduje s „{query}“",
      "Nepodarilo sa načítať entity. Zvolená entita zostáva nezmenená.",
      "Skúsiť znova", "Vymazať", "Žiadna entita nie je k dispozícii",
@@ -7528,6 +7535,7 @@ static const LocaleProfile kLocaleRu = {
     {"Пылесос", "Сущность пылесоса", "Уборка", "Пауза", "База", "Стоп", "Мощность", "Комнаты", "Найти", "Точка", "только это место", "пылесос пищит", "Убрать %u", "Окно", "Карта слева", "Карта по центру", "Карта"},
     {"Убирает", "На базе", "Ожидает", "Пауза", "Возвращается", "Ошибка", "Недоступно", "Неизвестно"},
     {"Поток мощности", "Солнечная мощность", "Мощность сети", "Мощность батареи", "Заряд батареи", "Потребление дома", "Показывать название и иконку", "Показывать карточку", "Инвертировать знак"},
+    {"Буферная ёмкость", "Уровень заряда (%)", "Датчик 1 (верх)", "Датчик 2", "Датчик 3", "Датчик 4 (низ)"},
     {"Выберите сущность", "Поиск", "Ни одна сущность не соответствует «{query}»",
      "Не удалось загрузить сущности. Выбранная сущность не меняется.",
      "Повторить", "Очистить", "Нет доступных сущностей",
@@ -8497,6 +8505,7 @@ static const LocaleProfile kLocaleIt = {
     {"Robot aspirapolvere", "Entità robot", "Pulisci", "Pausa", "Base", "Ferma", "Aspirazione", "Stanze", "Trova", "Zona", "solo questo punto", "il robot emette un suono", "Pulisci %u", "Popup", "Mappa a sinistra", "Mappa centrata", "Mappa"},
     {"Pulizia", "Alla base", "Inattivo", "In pausa", "Ritorno alla base", "Errore", "Non disponibile", "Sconosciuto"},
     {"Flusso energia", "Energia solare", "Energia dalla rete", "Energia batteria", "Carica batteria", "Consumo casa", "Mostra titolo e icona", "Mostra scheda", "Inverti segno"},
+    {"Accumulo termico", "Livello di carica (%)", "Sensore 1 (alto)", "Sensore 2", "Sensore 3", "Sensore 4 (basso)"},
     {"Scegli un’entità", "Cerca", "Nessuna entità corrisponde a “{query}”",
      "Impossibile caricare le entità. La selezione corrente resta invariata.",
      "Riprova", "Libero", "Nessuna entità disponibile",
@@ -8750,6 +8759,11 @@ const char* vacuum_state_label(const char* language_code, const char* state) {
 const char* power_flow_label(const char* language_code, PowerFlowLabel label) {
   const uint8_t index = static_cast<uint8_t>(label);
   return locale(language_code).power_flow_labels[index < static_cast<uint8_t>(PowerFlowLabel::Count) ? index : 0];
+}
+
+const char* buffer_tank_label(const char* language_code, BufferTankLabel label) {
+  const uint8_t index = static_cast<uint8_t>(label);
+  return locale(language_code).buffer_tank_labels[index < static_cast<uint8_t>(BufferTankLabel::Count) ? index : 0];
 }
 
 const char* energy_period_label(const char* language_code, EnergyPeriodLabel label) {
