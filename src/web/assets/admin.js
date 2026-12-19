@@ -141,6 +141,7 @@ function t(key) {
     return formatLocalizedNumber(Number(normalized), fraction, false);
   }
 
+
   let normalTileBordersSaveSequence = 0;
   function applyNormalTileBordersPreview(enabled) {
     document.querySelectorAll('.normal-tile-border-toggle').forEach(input => {
@@ -483,6 +484,7 @@ async function saveGestureEdge(select) {
     showNotification(t('networkErrorSave'), false);
   }
 }
+
   let tabSwitchSequence = 0;
 
   function folderIdFromAdminTabName(tabName) {
@@ -647,6 +649,7 @@ async function saveGestureEdge(select) {
     }
   }
 
+
   function toggleStaticIpFields(checkboxId, fieldsId, noteId) {
     const checkbox = document.getElementById(checkboxId);
     const fields = document.getElementById(fieldsId);
@@ -674,6 +677,7 @@ async function saveGestureEdge(select) {
     const useEthernet = mode.value === 'ethernet';
     wifi.classList.toggle('is-hidden', useEthernet);
   }
+
   // Settings tab: a list of pages like the panel's Settings (WLAN,
   // Lokalisierung, System, then I/O, camera, files and diagnostics). One page
   // shows at a time; the footer under the list and the page carries that
@@ -706,6 +710,7 @@ async function saveGestureEdge(select) {
     }
     if (activeSettingsPage === 'io') window.setTimeout(initHardwareIo, 0);
     if (activeSettingsPage === 'notifications') window.setTimeout(initNotifications, 0);
+    if (activeSettingsPage === 'audio') window.setTimeout(initAudio, 0);
   }
 
   function showSettingsPage(page) {
@@ -754,6 +759,7 @@ async function saveGestureEdge(select) {
     showSettingsPage(page);
     window.addEventListener('resize', perFrame(updateSettingsScrollbarWidth));
   }
+
 
   const SETTINGS_ACCESS_PREFIX = 'folder0_';
   const HIDDEN_SETTINGS_TILE_INDEX = -2;
@@ -1259,6 +1265,7 @@ async function saveGestureEdge(select) {
       }
     });
   }
+
   // Optional Web Admin password section (Settings tab). The password never
   // leaves the browser: auth.js derives a PBKDF2-HMAC-SHA256 key and the
   // panel stores only salt, iteration count and key.
@@ -1328,6 +1335,7 @@ async function saveGestureEdge(select) {
     });
   }
 
+
   function togglePasswordVisibility(inputId, buttonEl) {
     const input = document.getElementById(inputId);
     if (!input || !buttonEl) return;
@@ -1364,6 +1372,7 @@ async function saveGestureEdge(select) {
       showNotification(err?.message || t('screenshotFailed'), false);
     }
   }
+
   // Built-in camera opt-in (only rendered on the exact camera profile). The
   // server provides every visible text as data attributes on the status line;
   // this code only selects between them. A ready sensor adds its model name
@@ -1771,6 +1780,7 @@ async function saveGestureEdge(select) {
     const note = document.getElementById('local_camera_status');
     if (note && note.dataset.state === 'probing') refreshLocalCameraStatus();
   });
+
   // Settings page "Notifications": where the panel's messages come from, its
   // own rules, their sound and how they ask for attention. The server renders
   // every field and label; this code fills in /api/notifications, saves each
@@ -2042,6 +2052,10 @@ async function saveGestureEdge(select) {
     if (!Array.isArray(state.settings.rules)) state.settings.rules = [];
     notifyState = state;
     const settings = state.settings;
+    // A sound plays on the panel's own speaker or a media player of the Audio
+    // page; without either the section stays away.
+    const soundSection = notifyEl('notifySoundSection');
+    if (soundSection) soundSection.hidden = !state.speaker;
     document.querySelectorAll('[data-notify]').forEach(field => {
       const key = field.dataset.notify;
       if (!key || !(key in settings)) return;
@@ -2057,6 +2071,15 @@ async function saveGestureEdge(select) {
       option.textContent = t('notifySeconds').replace('%d', String(settings.shake_s));
       every.appendChild(option);
       every.value = option.value;
+    }
+    // The same for the card's time.
+    const card = notifyEl('notifyCardTime');
+    if (card && 'card_s' in settings && card.value !== String(settings.card_s)) {
+      const option = document.createElement('option');
+      option.value = String(settings.card_s);
+      option.textContent = t('notifySeconds').replace('%d', String(settings.card_s));
+      card.appendChild(option);
+      card.value = option.value;
     }
     updateNotifyDependents();
     renderNotifyRules();
@@ -2419,7 +2442,7 @@ async function saveGestureEdge(select) {
     notifyEl('notifyRuleListen').addEventListener('click', () => {
       const own = Number(notifyEl('notifyRuleChime').value);
       notifyAction('action=preview&chime=' + encodeURIComponent(own >= 0 ? own : notifyEl('notifyChime').value) +
-        '&volume=' + encodeURIComponent(notifyEl('notifyVolume').value));
+        '&volume=100');
     });
     // The rule on the panel as the fields stand, without saving: its
     // message (text, the shown icon, color and fill), its sound, its view.
@@ -2437,8 +2460,7 @@ async function saveGestureEdge(select) {
     const listen = notifyEl('notifyListen');
     if (listen) {
       listen.addEventListener('click', () => notifyAction('action=preview&chime=' +
-        encodeURIComponent(notifyEl('notifyChime').value) + '&volume=' +
-        encodeURIComponent(notifyEl('notifyVolume').value)));
+        encodeURIComponent(notifyEl('notifyChime').value) + '&volume=100'));
     }
   }
 
@@ -2458,6 +2480,392 @@ async function saveGestureEdge(select) {
       if (!document.hidden) loadNotifications();
     }, NOTIFY_POLL_MS);
   }
+
+  // Settings page "Audio" (audio_out.h, user 2026-12-12): one list of
+  // speakers, each with its volume, four switches (message and timer sounds,
+  // the wake word's sound, Assist's answer, lowering; user 2026-12-13),
+  // Listen and remove. "This panel" is the panel's
+  // own speaker (only where there is one, its volume is the panel's); the
+  // others are Home Assistant media players added with the entity picker.
+  // The server renders the frame and labels; this code fills in /api/audio,
+  // draws the rows and saves each change at once.
+  const AUDIO_MAX_SPEAKERS = 4;
+  // The switches as the settings store them (prefix "panel_" for the panel).
+  const AUDIO_ROLES = [['notify', 'mdi-bell', 'audioRoleNotify'], ['wake', 'mdi-microphone', 'audioRoleWake'],
+                       ['assist', 'mdi-account-voice', 'audioRoleAssist'],
+                       ['lower', 'mdi-volume-minus', 'audioRoleDuck']];
+  // The wake word's and the answer's switches need a microphone on the panel.
+  const AUDIO_MIC_ROLES = ['wake', 'assist'];
+  const AUDIO_DEFAULT_VOLUME = 50;
+  // The timer's volume: a boost on each speaker's volume (user 2026-12-13).
+  const AUDIO_TIMER_BOOST_MIN = 100;
+  const AUDIO_TIMER_BOOST_MAX = 200;
+  const AUDIO_TIMER_BOOST_DEFAULT = 150;
+  // The user's own timer sounds are options "file:<name>"; the built-in
+  // ones keep their ids (voice_timer::kSoundIds).
+  const AUDIO_TIMER_FILE = 'file:';
+  const AUDIO_ENTITY = /^media_player\.[a-z0-9_]+$/;
+  let audioState = null;
+  let audioBound = false;
+  let audioSaveTimer = null;
+  let audioSaveSequence = 0;
+
+  function audioEl(id) {
+    return document.getElementById(id);
+  }
+
+  // The settings list's short line, like the server's audio_out::summary().
+  function audioSummary(state) {
+    const parts = [];
+    if (state.panel_available && state.settings.panel) parts.push(t('audioPanelShort'));
+    state.settings.speakers.forEach(speaker => parts.push(speaker.name || speaker.entity));
+    return parts.length ? parts.join(' · ') : t('audioNone');
+  }
+
+  // A switch is on unless stored as false (lists from before the switches).
+  function audioRoleOn(entry, prefix, role) {
+    return entry[prefix + role] !== false;
+  }
+
+  function audioRowHtml(target, icon, title, volume, entry, prefix) {
+    const value = Math.max(0, Math.min(100, Math.round(Number(volume) || 0)));
+    const roles = AUDIO_ROLES.map(([role, roleIcon, label]) => {
+      if (AUDIO_MIC_ROLES.includes(role) && !audioState.assist) return '';
+      const on = audioRoleOn(entry, prefix, role);
+      return '<button class="audio-role' + (on ? ' on' : '') + '" type="button" data-audio-role="' + role +
+        '" aria-pressed="' + (on ? 'true' : 'false') + '" title="' + escapeHtml(t(label)) + '" aria-label="' +
+        escapeHtml(t(label)) + '"><i class="mdi ' + roleIcon + '"></i></button>';
+    }).join('');
+    return '<div class="msg-row audio-row" data-audio-target="' + escapeHtml(target) + '">' +
+      '<span class="msg-disc"><i class="mdi mdi-' + escapeHtml(icon) + '"></i></span>' +
+      '<span class="msg-text"><b>' + escapeHtml(title) + '</b></span>' +
+      '<div class="sound-row audio-volume"><input type="range" min="0" max="100" step="5" value="' + value +
+      '" aria-label="' + escapeHtml(t('audioVolume')) + '"><span class="vol">' + value + ' %</span></div>' +
+      '<span class="audio-roles">' + roles + '</span>' +
+      '<button class="btn btn-secondary audio-listen" type="button">' + escapeHtml(t('audioListen')) + '</button>' +
+      '<button class="msg-x" type="button" aria-label="' + escapeHtml(t('notifyRemove')) + '" title="' +
+      escapeHtml(t('notifyRemove')) + '"><i class="mdi mdi-close"></i></button></div>';
+  }
+
+  // A media player's own icon as the picker knows it; a speaker without one.
+  function audioSpeakerIcon(entity) {
+    const entry = entityPickerEntryFor(audioEl('audioAddSpeaker'), entity);
+    return normalizeMdiIconName(entry?.icon || '') || 'speaker';
+  }
+
+  function renderAudio() {
+    const list = audioEl('audioList');
+    if (!list || !audioState) return;
+    const s = audioState.settings;
+    let html = '';
+    if (audioState.panel_available && s.panel) {
+      html += audioRowHtml('panel', 'monitor-speaker', t('audioThisPanel'), audioState.panel_volume, s, 'panel_');
+    }
+    s.speakers.forEach(speaker => {
+      html += audioRowHtml(speaker.entity, audioSpeakerIcon(speaker.entity), speaker.name || speaker.entity,
+                           speaker.volume, speaker, '');
+    });
+    list.innerHTML = html;
+    list.hidden = !html;
+    const addPanel = audioEl('audioAddPanel');
+    if (addPanel) addPanel.hidden = !(audioState.panel_available && !s.panel);
+    const addSpeaker = audioEl('audioAddSpeaker')?.parentElement;
+    if (addSpeaker) addSpeaker.hidden = s.speakers.length >= AUDIO_MAX_SPEAKERS;
+    const sub = document.querySelector('.settings-nav-item[data-settings-page="audio"] .settings-nav-sub');
+    if (sub) sub.textContent = audioSummary(audioState);
+    // Assist (boards with a microphone): its switch, the legend's entry and
+    // the wake word's sound in the Tones section.
+    const wakeRow = audioEl('audioWakeRow');
+    if (wakeRow) wakeRow.hidden = !audioState.assist;
+    ['audioLegendWake', 'audioLegendAssist'].forEach(id => {
+      const legend = audioEl(id);
+      if (legend) legend.hidden = !audioState.assist;
+    });
+    const chime = audioEl('audioWakeChime');
+    if (chime) {
+      // A sound the list does not offer shows as Off.
+      chime.value = String(Number.isInteger(s.wake_chime) ? s.wake_chime : -1);
+      if (chime.selectedIndex < 0) chime.value = '-1';
+    }
+    renderAudioTimer();
+    // How much lower the music goes: the store keeps the volume it goes to.
+    const duck = audioEl('audioDuck');
+    if (duck && Number.isInteger(s.duck_percent)) {
+      const lower = 100 - s.duck_percent;
+      duck.value = String(lower);
+      const label = audioEl('audioDuckValue');
+      if (label) label.textContent = lower + ' %';
+    }
+    // The panel's highest volume (#182); the section exists only with a
+    // speaker of its own.
+    const limit = audioEl('audioLimit');
+    if (limit && Number.isInteger(audioState.panel_limit) && audioState.panel_limit > 0) {
+      limit.value = String(audioState.panel_limit);
+      const label = audioEl('audioLimitValue');
+      if (label) label.textContent = audioState.panel_limit + ' %';
+    }
+  }
+
+  // The Timer rows: the sound (built-in, the Bridge's own sounds, Off) and
+  // the boost.
+  function renderAudioTimer() {
+    const s = audioState.settings;
+    const select = audioEl('audioTimerSound');
+    if (select) {
+      select.querySelectorAll('option[data-audio-file]').forEach(option => option.remove());
+      const files = Array.isArray(audioState.timer_files) ? audioState.timer_files.slice() : [];
+      // A chosen sound the Bridge does not list (yet) stays shown.
+      if (s.timer_sound === 'bridge' && s.timer_file && !files.includes(s.timer_file)) files.push(s.timer_file);
+      // Off, the built-in sounds (server-rendered), then the own ones.
+      files.forEach(name => {
+        const option = document.createElement('option');
+        option.value = AUDIO_TIMER_FILE + name;
+        option.textContent = name;
+        option.dataset.audioFile = '1';
+        select.appendChild(option);
+      });
+      select.value = s.timer_sound === 'bridge' ? AUDIO_TIMER_FILE + (s.timer_file || '') : String(s.timer_sound || '');
+      if (select.selectedIndex < 0) select.value = 'rising_three';
+    }
+    const boost = audioEl('audioTimerBoost');
+    if (boost) {
+      const value = Number.isInteger(s.timer_boost) ? s.timer_boost : AUDIO_TIMER_BOOST_DEFAULT;
+      boost.value = String(value);
+      const label = audioEl('audioTimerBoostValue');
+      if (label) label.textContent = value + ' %';
+    }
+  }
+
+  function applyAudioState(state) {
+    const audio = state?.audio;
+    if (!audio || !audio.settings || !Array.isArray(audio.settings.speakers)) return;
+    audioState = audio;
+    renderAudio();
+  }
+
+  async function loadAudio() {
+    try {
+      const response = await fetch('/api/audio', {cache: 'no-store'});
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const state = await response.json();
+      // A change waiting to be saved is newer than this answer.
+      if (!audioSaveTimer) applyAudioState(state);
+    } catch (error) {
+      console.error('Audio: load failed', error);
+    }
+  }
+
+  async function saveAudioNow() {
+    clearTimeout(audioSaveTimer);
+    audioSaveTimer = null;
+    if (!audioState) return false;
+    const sequence = ++audioSaveSequence;
+    const s = audioState.settings;
+    const roles = (entry, prefix) => Object.fromEntries(AUDIO_ROLES.map(([role]) =>
+      [prefix + role, audioRoleOn(entry, prefix, role)]));
+    const body = Object.assign({panel: !!s.panel, wake_chime: Number.isInteger(s.wake_chime) ? s.wake_chime : -1,
+                                duck_percent: Number.isInteger(s.duck_percent) ? s.duck_percent : 30,
+                                timer_sound: String(s.timer_sound || 'rising_three'),
+                                timer_file: String(s.timer_file || ''),
+                                timer_boost: Number.isInteger(s.timer_boost) ? s.timer_boost : AUDIO_TIMER_BOOST_DEFAULT,
+                                speakers: s.speakers.map(entry => Object.assign(
+                                  {entity: entry.entity, name: entry.name, volume: entry.volume}, roles(entry, '')))},
+                               roles(s, 'panel_'));
+    if (audioState.panel_available) {
+      body.panel_volume = audioState.panel_volume;
+      if (Number.isInteger(audioState.panel_limit) && audioState.panel_limit > 0) {
+        body.panel_limit = audioState.panel_limit;
+      }
+    }
+    try {
+      const response = await fetch('/api/audio', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+      });
+      const state = await response.json().catch(() => ({}));
+      if (!response.ok || !state.success) throw new Error('HTTP ' + response.status);
+      if (sequence === audioSaveSequence && !audioSaveTimer) applyAudioState(state);
+      return true;
+    } catch (error) {
+      console.error('Audio: save failed', error);
+      showNotification(t('networkErrorSave'), false);
+      if (sequence === audioSaveSequence) loadAudio();
+      return false;
+    }
+  }
+
+  // Sliders fire often: one request after the last change.
+  function saveAudioSoon(delay) {
+    clearTimeout(audioSaveTimer);
+    audioSaveTimer = setTimeout(saveAudioNow, delay);
+  }
+
+  function audioRowTarget(element) {
+    return element?.closest?.('.audio-row')?.dataset.audioTarget || '';
+  }
+
+  async function testAudio(target, volume, chime) {
+    // The speaker list reaches the Bridge with the save: it goes first.
+    if (audioSaveTimer && !(await saveAudioNow())) return;
+    try {
+      const response = await fetch('/api/audio/test', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams(Number.isInteger(chime)
+          ? {target, volume: String(volume), chime: String(chime)}
+          : {target, volume: String(volume)}).toString()
+      });
+      const state = await response.json().catch(() => ({}));
+      if (!response.ok || !state.success) throw new Error('HTTP ' + response.status);
+    } catch (error) {
+      console.error('Audio: test failed', error);
+      showNotification(t('saveFailed'), false);
+    }
+  }
+
+  function bindAudio() {
+    if (audioBound) return;
+    const list = audioEl('audioList');
+    const add = audioEl('audioAddSpeaker');
+    if (!list || !add) return;
+    audioBound = true;
+    list.addEventListener('input', event => {
+      const slider = event.target;
+      if (!audioState || slider?.type !== 'range') return;
+      const target = audioRowTarget(slider);
+      const value = Math.max(0, Math.min(100, Math.round(Number(slider.value) || 0)));
+      const label = slider.parentElement?.querySelector('.vol');
+      if (label) label.textContent = value + ' %';
+      if (target === 'panel') {
+        audioState.panel_volume = value;
+      } else {
+        const speaker = audioState.settings.speakers.find(entry => entry.entity === target);
+        if (!speaker) return;
+        speaker.volume = value;
+      }
+      saveAudioSoon(400);
+    });
+    list.addEventListener('click', event => {
+      if (!audioState) return;
+      const button = event.target?.closest?.('button');
+      const target = audioRowTarget(button);
+      if (!button || !target) return;
+      if (button.classList.contains('audio-listen')) {
+        const slider = button.closest('.audio-row').querySelector('input[type="range"]');
+        testAudio(target, Number(slider?.value) || 0);
+        return;
+      }
+      const role = button.dataset.audioRole;
+      if (role) {
+        const entry = target === 'panel' ? audioState.settings
+          : audioState.settings.speakers.find(speaker => speaker.entity === target);
+        if (!entry) return;
+        const prefix = target === 'panel' ? 'panel_' : '';
+        entry[prefix + role] = !audioRoleOn(entry, prefix, role);
+        renderAudio();
+        saveAudioSoon(0);
+        return;
+      }
+      if (!button.classList.contains('msg-x')) return;
+      if (target === 'panel') {
+        audioState.settings.panel = false;
+      } else {
+        audioState.settings.speakers = audioState.settings.speakers.filter(entry => entry.entity !== target);
+      }
+      renderAudio();
+      saveAudioSoon(0);
+    });
+    audioEl('audioAddPanel')?.addEventListener('click', () => {
+      if (!audioState) return;
+      audioState.settings.panel = true;
+      AUDIO_ROLES.forEach(([role]) => { audioState.settings['panel_' + role] = true; });
+      renderAudio();
+      saveAudioSoon(0);
+    });
+    const limit = audioEl('audioLimit');
+    limit?.addEventListener('input', () => {
+      if (!audioState) return;
+      const value = Math.max(20, Math.min(100, Math.round(Number(limit.value) || 0)));
+      const label = audioEl('audioLimitValue');
+      if (label) label.textContent = value + ' %';
+      audioState.panel_limit = value;
+      saveAudioSoon(400);
+    });
+    // The loudest the panel plays now: the test sound at full volume.
+    audioEl('audioLimitListen')?.addEventListener('click', () => testAudio('panel', 100));
+    audioEl('audioWakeChime')?.addEventListener('change', event => {
+      if (!audioState) return;
+      audioState.settings.wake_chime = Number(event.target.value);
+      saveAudioSoon(0);
+    });
+    audioEl('audioWakeListen')?.addEventListener('click', () => {
+      const chime = Number(audioEl('audioWakeChime')?.value);
+      if (chime >= 0) testAudio('wake', 0, chime);
+    });
+    audioEl('audioTimerSound')?.addEventListener('change', event => {
+      if (!audioState) return;
+      const value = String(event.target.value || '');
+      if (value.startsWith(AUDIO_TIMER_FILE)) {
+        audioState.settings.timer_sound = 'bridge';
+        audioState.settings.timer_file = value.slice(AUDIO_TIMER_FILE.length);
+      } else {
+        audioState.settings.timer_sound = value;
+        audioState.settings.timer_file = '';
+      }
+      saveAudioSoon(0);
+    });
+    const timerBoost = audioEl('audioTimerBoost');
+    timerBoost?.addEventListener('input', () => {
+      if (!audioState) return;
+      const value = Math.max(AUDIO_TIMER_BOOST_MIN, Math.min(AUDIO_TIMER_BOOST_MAX,
+                                                             Math.round(Number(timerBoost.value) || 0)));
+      const label = audioEl('audioTimerBoostValue');
+      if (label) label.textContent = value + ' %';
+      audioState.settings.timer_boost = value;
+      saveAudioSoon(400);
+    });
+    // The stored timer sound once, as a finished timer plays it.
+    audioEl('audioTimerListen')?.addEventListener('click', () => {
+      if (audioEl('audioTimerSound')?.value !== 'off') testAudio('timer_sound', 0);
+    });
+    const duck = audioEl('audioDuck');
+    duck?.addEventListener('input', () => {
+      if (!audioState) return;
+      const lower = Math.max(0, Math.min(100, Math.round(Number(duck.value) || 0)));
+      const label = audioEl('audioDuckValue');
+      if (label) label.textContent = lower + ' %';
+      audioState.settings.duck_percent = 100 - lower;
+      saveAudioSoon(400);
+    });
+    // The lowering's Test: the test chime while the lowering speakers go down.
+    audioEl('audioDuckTest')?.addEventListener('click', () => testAudio('lower', 0));
+    add.addEventListener('change', () => {
+      const entity = add.value;
+      if (!entity || !audioState) return;
+      const speakers = audioState.settings.speakers;
+      if (AUDIO_ENTITY.test(entity) && !speakers.some(entry => entry.entity === entity) &&
+          speakers.length < AUDIO_MAX_SPEAKERS) {
+        const entry = entityPickerEntryFor(add, entity);
+        speakers.push({entity, name: String(entry?.label || entry?.name || '').slice(0, 60),
+                       volume: AUDIO_DEFAULT_VOLUME, notify: true, assist: true, lower: true});
+        renderAudio();
+        saveAudioSoon(0);
+      }
+      // Back to "+ Add speaker".
+      add.value = '';
+    });
+  }
+
+  function initAudio() {
+    bindAudio();
+    if (!audioBound) return;
+    loadAudio();
+    // Opening the page asks the Bridge for the own timer sounds: once more
+    // when its list has had time to arrive.
+    setTimeout(loadAudio, 1500);
+  }
+
 
   let fileManagerLoaded = false;
   const fileManagerState = { fs: 'sd', path: '/', selected: null, sdAvailable: null };
@@ -3017,6 +3425,7 @@ async function saveGestureEdge(select) {
     }
   }
 
+
   let githubFirmwareUpdateTag = '';
 
   function formatGithubFirmwareText(key, tag) {
@@ -3315,6 +3724,7 @@ async function saveGestureEdge(select) {
 
   // Tile Editor State
 
+
   // The System page's Icons card: "Update" lets the panel download its icon
   // file now; the file row uploads one chosen by hand. Both restart the panel,
   // the page reloads once it answers again.
@@ -3418,6 +3828,7 @@ async function saveGestureEdge(select) {
     xhr.onerror = () => fail();
     xhr.send(file);
   }
+
   const tileTabs = [];
   const folderByTab = {};
   const tabByFolder = {};
@@ -3612,6 +4023,7 @@ async function saveGestureEdge(select) {
     return '<span class="tile-title-lines">' + normalizeTileTitle(value).split('\n')
       .map(line => '<span class="tile-title-line">' + escapeHtml(line) + '</span>').join('') + '</span>';
   }
+
   // Preview text sits on its LVGL baseline. LVGL draws the baseline base_line
   // above the bottom of a label's line box; the browser puts it where the
   // font's rounded ascent and descent and the half-leading put it, which
@@ -3684,6 +4096,7 @@ async function saveGestureEdge(select) {
     // Browser zoom changes the device pixel ratio and with it the rounding.
     window.addEventListener('resize', perFrame(calibrate));
   }
+
 
   function getTileTypeMeta(typeValue) {
     const key = String(typeValue ?? '0');
@@ -3761,6 +4174,7 @@ async function saveGestureEdge(select) {
       .then(() => refreshEntityPickers(tab))
       .catch(() => {});
   }
+
   // Shared entity picker of every tile field that names a Home Assistant
   // entity, like Home Assistant's own picker: icon, name, area and device, and
   // type, with a search. The server renders `<input type="hidden"
@@ -4625,6 +5039,7 @@ async function saveGestureEdge(select) {
       }
     }).observe(document.body, { childList: true, subtree: true });
   });
+
   // The fixed head of the tile settings: Title and Icon side by side under
   // the heading with Type (web_admin_html.cpp). The title has at most two
   // lines like every tile title; the icon picker keeps the icon name in the
@@ -5152,6 +5567,7 @@ async function saveGestureEdge(select) {
     }).observe(document.body, { childList: true, subtree: true });
   });
 
+
   // The icon block of the common fields only holds Weather's colored icons
   // option: every circle shows, in its icon's color (user 2026-10-11: no
   // circle options per tile). Stored per-tile disc values of older tiles are
@@ -5398,6 +5814,7 @@ async function saveGestureEdge(select) {
     delete queuedSaveByTile[saveKey];
     saveTile(tab, queued.silent, index);
   }
+
   // Per-tile icon colors for the Sensor family (Sensor, Number, Select,
   // Date/Time), Binary sensor and Energy: a fixed icon color, a color bar for
   // numeric states ("Icon color by value") and up to six state colors for
@@ -6442,13 +6859,19 @@ async function saveGestureEdge(select) {
   }
 
   // States can be numbers or text: the current state picks the bar or the
-  // state list while neither holds colors.
-  function iconColorSensorIsText(tab, sourceEntity = null) {
+  // state list while neither holds colors. An entity the panel has no usable
+  // state for (not subscribed yet, unavailable) is neither: both stay open
+  // (#192).
+  function iconColorStateKind(state) {
+    const raw = iconColorPayloadState(state ?? '');
+    if (!raw || ['unavailable', 'unknown', 'none', 'null', '--'].includes(raw.toLowerCase())) return '';
+    return iconColorLeadingNumber(raw) === null ? 'text' : 'number';
+  }
+
+  function iconColorSensorKind(tab, sourceEntity = null) {
     const entity = sourceEntity ?? (iconColorEl(tab, '_sensor_entity')?.value || '');
     const meta = typeof sensorMetaCache === 'object' ? sensorMetaCache : null;
-    const raw = iconColorPayloadState(meta?.values?.[entity] ?? '');
-    if (!raw || ['unavailable', 'unknown', 'none', 'null', '--'].includes(raw.toLowerCase())) return false;
-    return iconColorLeadingNumber(raw) === null;
+    return iconColorStateKind(meta?.values?.[entity]);
   }
 
   function iconColorMarkActive(tab, role, value) {
@@ -6521,9 +6944,9 @@ async function saveGestureEdge(select) {
         showBar = hasBar;
         showRows = hasRows;
       } else {
-        const text = iconColorSensorIsText(tab, kind === 'self' ? iconColorOwnEntity(tab, type) : layer.entity);
-        showBar = !text;
-        showRows = text;
+        const stateKind = iconColorSensorKind(tab, kind === 'self' ? iconColorOwnEntity(tab, type) : layer.entity);
+        showBar = stateKind !== 'text';
+        showRows = stateKind !== 'number';
         if (typeof isSensorMetaCacheLoaded === 'function' && !isSensorMetaCacheLoaded() &&
             typeof fetchSensorMetaCache === 'function' && block.dataset.metaRequested !== '1') {
           block.dataset.metaRequested = '1';
@@ -6834,6 +7257,7 @@ async function saveGestureEdge(select) {
 
   document.addEventListener('pointerup', endIconColorDrag);
   document.addEventListener('pointercancel', endIconColorDrag);
+
 
   function getTileResizeHandlesHtml(typeValue) {
     if (String(typeValue || '0') === '0') return '';
@@ -7172,6 +7596,7 @@ async function saveGestureEdge(select) {
     scheduleFolderTabPrefetch(FOLDER_TAB_PREFETCH_STEP_MS);
   }
 
+
   // Folder tab markup is kept in localStorage, so a second browser tab or a
   // new window opens folders without asking the device again. The namespace
   // carries the per-boot token, so nothing survives a reboot or OTA; the tile
@@ -7442,6 +7867,7 @@ async function saveGestureEdge(select) {
     const targetId = Number(tile?.navigate_target ?? tileEl.dataset.navigateTarget);
     switchToFolderId(targetId);
   }
+
   // The shown grid (grid_layout.h): with a bar layout the panel shows fewer,
   // larger cells. New places, moves and sizes stay inside it. A tile without
   // a place in the active layout (layout_hidden, tile_layouts.h) is not shown
@@ -8134,6 +8560,7 @@ async function saveGestureEdge(select) {
     }
   }
 
+
   function persistDrafts() { try { localStorage.setItem('tileDrafts', JSON.stringify(drafts)); } catch (e) {} }
   function loadDraftsFromStorage() {
     try {
@@ -8213,6 +8640,7 @@ async function saveGestureEdge(select) {
     updateTilePreview(tab);
     return true;
   }
+
 
   let tileClipboard = null;
   function persistTileClipboard() { try { localStorage.setItem('tileClipboard', JSON.stringify(tileClipboard)); } catch (e) {} }
@@ -8314,6 +8742,7 @@ async function saveGestureEdge(select) {
     scheduleAutoSave(tab);
     showNotification(t('tilePasted'));
   }
+
 
   // Every pick in the editor (a tile, the parked Settings tile, a free page
   // field): a tab switch that waited for its grid keeps one made meanwhile.
@@ -8934,6 +9363,7 @@ async function saveGestureEdge(select) {
     }
   }
 
+
   // The settings panel's tabs (web_admin_html.cpp): "Tile" shows the selected
   // tile's settings, "Head bar" Home's title, icon and the head's options
   // (bar layouts), "Global" the global tile settings; the screensaver page
@@ -8953,6 +9383,7 @@ async function saveGestureEdge(select) {
     }
     setSettingsPane(tab, pane);
   }
+
 
   // Tile Settings keep a clicked control where it is on screen. A choice that
   // hides fields below it (Tile color, Rules, Own/Other entity, bar mode, ...)
@@ -9019,6 +9450,7 @@ async function saveGestureEdge(select) {
   document.addEventListener('scroll', event => {
     if (event.target?.classList?.contains('tile-settings-body')) trimSettingsScrollSpacer(event.target);
   }, true);
+
 
   // globalThis.hometilesPreviewForcedSurface: the second pass of a preview
   // whose tint changed its surface (tile_surface::change), drawn from the
@@ -9534,6 +9966,7 @@ async function saveGestureEdge(select) {
     }
   }
 
+
   function applyTileDataToEditor(index, tab, data) {
         if (!data || typeof data !== 'object') return;
         if (!tilesData[tab]) tilesData[tab] = [];
@@ -9771,6 +10204,7 @@ async function saveGestureEdge(select) {
     const note = document.getElementById(tab + '_tile_size_note');
     if (note) note.hidden = !halfHeight;
   }
+
 
   let notificationTimer = null;
 
@@ -10078,6 +10512,7 @@ async function saveGestureEdge(select) {
       });
   }
 
+
   function downloadJsonFile(filename, content) {
     const blob = new Blob([content], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -10088,6 +10523,18 @@ async function saveGestureEdge(select) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  // An export's file name tells the panels apart (issue #194): Home's own
+  // title (the head bar tab's, left out when it is the automatic one), the
+  // model and the start of the device ID, whose end is the same on many boards.
+  function exportFileName() {
+    const tab = document.querySelector('textarea.home-head-title')?.id.replace(/_head_tile_title$/, '');
+    const parts = ['hometiles', tab ? homeHeadState(tab).title : '', PANEL_MODEL, PANEL_ID.slice(0, 4)]
+      .map(part => part.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')).filter(Boolean);
+    const now = new Date();
+    const time = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+    return [...parts, time.replace('T', '_').replace(/:/g, '-')].join('_') + '.json';
   }
 
   function parseBgColorValue(value) {
@@ -10225,11 +10672,12 @@ async function saveGestureEdge(select) {
         settings_tile: exportSettingsTileState(layoutData),
         // Every layout goes with the tiles (user 2026-10-21): the bar and
         // upright places with the pages, the screensaver clock and where
-        // Settings is parked per layout. Only a panel with the same screen
-        // takes them back.
+        // Settings is parked per layout. Another screen takes the layouts
+        // whose places fit into its own grid (layoutPlacesHere).
         layouts: layoutData?.success ? {
           screen_width: LAYOUTS.classic.screenW,
           screen_height: LAYOUTS.classic.screenH,
+          grids: {bar: [LAYOUTS.bar?.cols, LAYOUTS.bar?.rows], portrait: [LAYOUTS.portrait?.cols, LAYOUTS.portrait?.rows]},
           active: layoutData.stored,
           places: layoutData.places,
           clock: layoutData.clock,
@@ -10248,8 +10696,7 @@ async function saveGestureEdge(select) {
           }
         }
       };
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      downloadJsonFile('waveshare_tiles_' + ts + '.json', JSON.stringify(payload, null, 2));
+      downloadJsonFile(exportFileName(), JSON.stringify(payload, null, 2));
       showNotification(t('exportCreated'));
     } catch (e) {
       showNotification(t('exportFailed'), false);
@@ -10586,16 +11033,55 @@ async function saveGestureEdge(select) {
     await applyImportGrid(folderId, currentTiles, plan, systemType, folderName, sourceToTarget, sourceFolderId);
   }
 
-  // Every layout of an export from a panel with the same screen comes back
-  // with its tiles (user 2026-10-21: all three together). The classic places
+  // The head bar and upright grids of the boards' screens, for backups that do
+  // not name theirs (before 2026-12-17).
+  const BACKUP_GRIDS = {
+    '1280x800': {bar: [6, 4], portrait: [4, 6.5]}, '1280x720': {bar: [5, 3], portrait: [3, 6]},
+    '1024x600': {bar: [5, 3], portrait: [3, 6]}, '720x720': {bar: [3, 3]}, '480x480': {bar: [3, 3]},
+    '800x480': {bar: [4, 3], portrait: [3, 5.5]}, '480x800': {bar: [4, 3], portrait: [3, 5.5]}
+  };
+
+  // A layout's places from the backup for this panel's grid, or null when it
+  // cannot hold them all. Places are cells: they stay where they are, the
+  // screensaver's keep to the bottom rows, and a tile beside the screen (the
+  // layout window's storage) stays beside it.
+  function layoutPlacesHere(layouts, key) {
+    const places = layouts.places?.[key];
+    if (!places || typeof places !== 'object') return null;
+    const to = [Number(LAYOUTS[key].cols), Number(LAYOUTS[key].rows)];
+    const sameScreen = Number(layouts.screen_width) === LAYOUTS.classic.screenW &&
+      Number(layouts.screen_height) === LAYOUTS.classic.screenH;
+    if (sameScreen) return places;
+    const from = [layouts.grids?.[key], BACKUP_GRIDS[`${layouts.screen_width}x${layouts.screen_height}`]?.[key]]
+      .find(grid => Array.isArray(grid) && grid.length === 2 && grid.every(value => Number(value) > 0));
+    if (!from) return null;
+    const moved = {};
+    for (const [folder, views] of Object.entries(places)) {
+      const here = moved[folder] = {};
+      for (const [view, place] of Object.entries(views || {})) {
+        if (!Array.isArray(place) || place.length !== 4) continue;
+        const [col, row, w, h] = place.map(Number);
+        if (col < 0 || row < 0 || col + w > from[0] || row + h > from[1]) {
+          here[view] = [col + w > from[0] ? Math.max(to[0], col + to[0] - from[0]) : col,
+                        row + h > from[1] ? Math.max(to[1], row + to[1] - from[1]) : row, w, h];
+          continue;
+        }
+        const at = Number(folder) === SCREENSAVER_FOLDER_ID ? row + to[1] - from[1] : row;
+        if (at < 0 || col + w > to[0] || at + h > to[1]) return null;
+        here[view] = [col, at, w, h];
+      }
+    }
+    return moved;
+  }
+
+  // Every layout of an export comes back with its tiles (user 2026-10-21: all
+  // three together), on another screen the ones that fit. The classic places
   // came with the tiles; the bar and upright places go to the imported tiles
   // (their new IDs) and the screensaver's (its slot keys, screensaver_places.h),
   // with the pages, the screensaver clock and where Settings is parked.
   // False when the panel refused a layout (its reason in the log).
   async function restoreImportLayouts(layouts, sourceToTarget, screensaverTiles) {
     if (!layouts || typeof layouts !== 'object') return true;
-    if (Number(layouts.screen_width) !== LAYOUTS.classic.screenW ||
-        Number(layouts.screen_height) !== LAYOUTS.classic.screenH) return true;
     const tiles = {};
     for (const target of new Set(importedSlots.map(slot => slot.target))) {
       tiles[target] = await fetchTilesForImport(target);
@@ -10621,7 +11107,7 @@ async function saveGestureEdge(select) {
       if (!LAYOUTS[key]?.available) continue;
       const request = {layout: key};
       if (typeof parked[layoutIndex] === 'boolean') request.settings_parked = parked[layoutIndex];
-      const places = key !== 'classic' ? layouts.places?.[key] : null;
+      const places = key !== 'classic' ? layoutPlacesHere(layouts, key) : null;
       if (places && typeof places === 'object') {
         const folders = {};
         for (const slot of importedSlots) {
@@ -10651,11 +11137,13 @@ async function saveGestureEdge(select) {
       }
       // The pages belong to both bar layouts: the first one stores them.
       // Pages have no PIN (an export carries none).
-      if (key === 'bar' && pages) {
+      if (key === 'bar' && pages && places) {
         request.pages = pages;
         request.unlock = true;
       }
-      const clock = key !== 'classic' ? layouts.clock?.[key] : null;
+      // The screensaver clock of every layout, the classic one too: its config
+      // carries only the place in the layout the panel showed.
+      const clock = layouts.clock?.[key];
       if (Array.isArray(clock) && clock.length === 4) request.clock = clock;
       if (Object.keys(request).length === 1) continue;
       const res = await fetch('/api/layouts', {method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -10669,6 +11157,21 @@ async function saveGestureEdge(select) {
     return ok;
   }
 
+  // The screensaver's tiles with their classic storage: a tile made in a bar
+  // layout without room in the classic one has only a placeholder place there,
+  // under another tile. New backups mark it, older ones name it only in the
+  // layouts' places (classic_parked, keyed by slot + 1).
+  function screensaverTilesWithStorage(tiles, layouts, sameScreen) {
+    const parked = layouts?.places?.classic_parked?.[String(SCREENSAVER_FOLDER_ID)] || {};
+    return tiles.map((tile, index) => {
+      const spot = parked[String(index + 1)];
+      if (!tile || !(tile.layout_hidden || spot)) return tile;
+      const marked = {...tile, layout_hidden: true};
+      if (sameScreen && Array.isArray(spot) && spot.length === 4) marked.layout_spot = spot;
+      return marked;
+    });
+  }
+
   function prepareScreensaverTilesForImport(sourceTiles, sourceLayout) {
     const tileCount = TILES_PER_GRID;
     const sourceCols = Number(sourceLayout?.grid_cols || 0);
@@ -10679,11 +11182,21 @@ async function saveGestureEdge(select) {
       .filter(entry => Number(entry.tile.type || 0) !== 0);
 
     if (sameLayout) {
-      return sourceEntries.slice(0, tileCount).map(entry => ({
-        targetIndex: entry.sourceIndex,
-        sourceIndex: entry.sourceIndex,
-        tile: entry.tile
-      }));
+      // A tile that finds its place taken goes to the classic storage: the
+      // panel would refuse it, and an import never stops halfway for it.
+      const size = value => (Number(value) >= 0.5 ? Number(value) : 1);
+      const shown = [];
+      return sourceEntries.slice(0, tileCount).map(entry => {
+        let tile = entry.tile;
+        if (!tile.layout_hidden) {
+          const place = {col: Number(tile.col || 0), row: Number(tile.row || 0), w: size(tile.span_w), h: size(tile.span_h)};
+          const taken = shown.some(other => place.col < other.col + other.w && other.col < place.col + place.w &&
+            place.row < other.row + other.h && other.row < place.row + place.h);
+          if (taken) tile = {...tile, layout_hidden: true};
+          else shown.push(place);
+        }
+        return {targetIndex: entry.sourceIndex, sourceIndex: entry.sourceIndex, tile};
+      });
     }
 
     // An import between 7xN and 4xN keeps the relative arrangement of the two
@@ -10719,7 +11232,7 @@ async function saveGestureEdge(select) {
       const desiredRow = Math.min(GRID_ROWS - spanH, firstTargetRow + sourceRowOffset);
 
       let best = null;
-      for (let row = firstTargetRow; row <= GRID_ROWS - spanH; row += 0.5) {
+      for (let row = firstTargetRow; !tile.layout_hidden && row <= GRID_ROWS - spanH; row += 0.5) {
         for (let col = 0; col <= GRID_COLS - spanW; col += 0.5) {
           let free = true;
           for (let y = row * 2; y < (row + spanH) * 2 && free; y++) {
@@ -10732,8 +11245,16 @@ async function saveGestureEdge(select) {
           if (!best || score < best.score) best = { row, col, score };
         }
       }
+      // No room here, or none where it came from: the classic storage, with a
+      // placeholder place. One tile too many never refuses the whole import.
       if (!best) {
-        throw new TileImportError('Screensaver grid does not fit', 'conflict', tile, t('importScreensaver'));
+        prepared.push({
+          targetIndex: prepared.length,
+          sourceIndex: entry.sourceIndex,
+          tile: {...tile, layout_hidden: true, layout_spot: undefined, col: 0, row: firstTargetRow,
+                 span_w: mediaTile ? MEDIA_TILE_MIN_SPAN : 1, span_h: mediaTile ? MEDIA_TILE_MIN_SPAN : 1}
+        });
+        continue;
       }
       for (let y = best.row * 2; y < (best.row + spanH) * 2; y++) {
         for (let x = best.col * 2; x < (best.col + spanW) * 2; x++) occupied[y][x] = true;
@@ -10844,7 +11365,9 @@ async function saveGestureEdge(select) {
         ? payload.screensaver
         : null;
       const screensaverConfig = screensaverBlock?.config || payload.screensaver_config;
-      const screensaverGrid = screensaverBlock?.grid || payload.screensaver_grid;
+      const screensaverSource = screensaverBlock?.grid || payload.screensaver_grid;
+      const screensaverGrid = Array.isArray(screensaverSource)
+        ? screensaverTilesWithStorage(screensaverSource, layoutsBlock, sameScreen) : screensaverSource;
 
       // The Settings tile follows the export (issue #70): hidden there is
       // hidden here, shown there comes back at its exported place. Exports
@@ -11150,6 +11673,8 @@ async function saveGestureEdge(select) {
       fd.append('media_more', (mediaBits & 2) ? '1' : '0');
     } else if (safeType === 17) {
       fd.append('climate_entity', tile.sensor_entity || tile.climate_entity || '');
+      // What its header shows (types/climate/web_handler.cpp).
+      fd.append('climate_view', Number(tile.sensor_display_mode) === 1 ? '1' : '0');
       fd.append(
         'climate_slots_packed',
         (tile.sensor_gauge_min !== undefined &&
@@ -11166,6 +11691,7 @@ async function saveGestureEdge(select) {
       }
     } else if (safeType === 19) {
       fd.append('cover_entity', tile.sensor_entity || tile.cover_entity || '');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
@@ -11181,6 +11707,7 @@ async function saveGestureEdge(select) {
     } else if (safeType === 24 || safeType === 25 || safeType === 26 || safeType === 29) {
       const kind = devicePreviewKind(safeType);
       fd.append(kind + '_entity', tile.sensor_entity || tile[kind + '_entity'] || '');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
       if (safeType === 26) fd.append('bar_orientation', Number(tile.bar_orientation) === 1 ? '1' : '0');
       if (safeType === 29) {
         fd.append('vacuum_layout', Number(tile.sensor_display_mode) === 1 ? '1' : '0');
@@ -11224,6 +11751,7 @@ async function saveGestureEdge(select) {
     importStep();
     return data;
   }
+
 
   function rgbToHex(rgb) {
     const num = Number(rgb);
@@ -12491,6 +13019,8 @@ async function saveGestureEdge(select) {
       });
       if (currentTileIndex !== -1 && currentTileTab) {
         restoreCurrentTileSelectionUi();
+        // A rules entity the panel just learned picks its section now (#192).
+        if (typeof syncIconColorFields === 'function') syncIconColorFields(currentTileTab);
       } else if (!isScreensaverTileTab(currentTileTab) && !pageFieldPicked()) {
         // A picked free page field is a selection too (user 2026-10-22: every
         // refresh jumped back to the last tile).
@@ -12503,6 +13033,7 @@ async function saveGestureEdge(select) {
       return false;
     });
   }
+
 
   let dragSource = null;
   let dragPreview = null;
@@ -12816,6 +13347,7 @@ async function saveGestureEdge(select) {
     dragSource.appliedPreviewResult = previewResult;
   }
 
+
   function rectsOverlap(a, b) {
     if (!a || !b) return false;
     return !(a.col + a.span_w <= b.col ||
@@ -13028,6 +13560,7 @@ async function saveGestureEdge(select) {
       targetCol, targetRow,
       placeCols(tab), placeRows(tab), firstAllowedGridRow(tab), tiles.map(tile => tile?.type));
   }
+
 
   function clearDragPlaceholder() {
     if (dragPlaceholder && dragPlaceholder.parentNode) {
@@ -13919,6 +14452,7 @@ async function saveGestureEdge(select) {
     });
     return selectedIndex >= 0 ? selectedIndex : 0;
   }
+
   // Home's page fields and Settings field (head bar layouts, user 2026-10-13,
   // build/design-mockups/pages/felder-*.png): cells of Home's own grid,
   // exactly the tiles' size, in two columns beside a square or upright screen
@@ -14703,6 +15237,7 @@ async function saveGestureEdge(select) {
         baseLayouts: null, pageTarget: null};
     });
   }
+
   // The layout window ("Layout ändern", grid_layout.h / tile_layouts.h). It
   // holds the page's real tile grid and editor, laid out for the chosen
   // layout in one area for all three: the layout's screen and, beside it, its
@@ -16109,6 +16644,7 @@ async function saveGestureEdge(select) {
     if (event.key === 'Escape' && layoutWindow && mayLeaveLayout()) closeLayoutWindow();
   });
 
+
   let screensaverDraft = null;
   let screensaverLoaded = false;
   let screensaverLoading = false;
@@ -16807,6 +17343,7 @@ async function saveGestureEdge(select) {
     }));
   }
 
+
   let hardwareIoModel = null;
   let hardwareIoLoaded = false;
   let hardwareIoLoading = false;
@@ -17274,6 +17811,7 @@ async function saveGestureEdge(select) {
     }
   }
 
+
   document.addEventListener('DOMContentLoaded', () => {
     bindPreviewBaselines();
     toggleStaticNetworkFields();
@@ -17336,6 +17874,7 @@ async function saveGestureEdge(select) {
     scheduleFolderTabPrefetch();
   });
 
+
 function maybeFillTitleFromSensor(tab) {
     maybeFillTitleFromEntity(tab, '_sensor_entity');
   }
@@ -17382,6 +17921,7 @@ function maybeFillTitleFromSensor(tab) {
     const d = Math.max(0, Math.min(6, parseInt(decimals, 10) || 0));
     return formatLocalizedNumber(num, d, false);
   }
+
   // The Sensor tile's looks below its header (types/sensor/sensor_look.h,
   // gauge lab build/design-mockups/gauge-media/lab.html, 2026-10-28): the
   // panel's box, arc fit, shapes and value place, drawn as SVG in panel
@@ -17704,6 +18244,7 @@ function maybeFillTitleFromSensor(tab) {
     }
   }
 
+
   const BINARY_SENSOR_ICON_PAIRS = Object.freeze({
     '': Object.freeze(['radiobox-blank', 'checkbox-marked-circle']),
     battery: Object.freeze(['battery', 'battery-outline']),
@@ -17817,6 +18358,7 @@ function maybeFillTitleFromSensor(tab) {
     const pair = states[state.deviceClass] || states[''] || {};
     return pair[state.state] || translations.unknown || '--';
   }
+
 
   function updateSensorValuePreview(tab) {
     if (currentTileIndex === -1) return;
@@ -18069,6 +18611,7 @@ function maybeFillTitleFromSensor(tab) {
     if (graphHeightEl) graphHeightEl.value = '';
   }
 
+
   function loadBinarySensorFields(tab, data) {
     loadIconColorFields(tab, data);
     const entity = document.getElementById(tab + '_binary_sensor_entity');
@@ -18109,6 +18652,7 @@ function maybeFillTitleFromSensor(tab) {
       tab + '_binary_sensor_popup_open_mode');
     if (popup) popup.value = '1';
   }
+
 
 function maybeFillTitleFromEnergy(tab) {
     maybeFillTitleFromEntity(tab, '_energy_entity');
@@ -18199,6 +18743,7 @@ function maybeFillTitleFromEnergy(tab) {
     const valueYOffsetEl = document.getElementById(prefix + '_energy_value_y_offset');
     if (valueYOffsetEl) valueYOffsetEl.value = '';
   }
+
   // Power flow tile (types/power_flow): the node sensors, the options and
   // the previews. The record (Tile::flow_entities) holds one entity per line
   // in Home Assistant's order; lines after the five pickers are kept.
@@ -18638,6 +19183,7 @@ function maybeFillTitleFromEnergy(tab) {
       'pointer-events:none"><svg width="' + width.toFixed(2) + '" height="' + height.toFixed(2) +
       '" style="position:absolute;left:0;top:0">' + svg + '</svg>' + html + '</div>');
   }
+
   // Buffer tank tile (types/buffer_tank): charge level (sensor_entity) and
   // 3..4 temperature sensors (flow_entities, top to bottom) with live preview.
   const BUFFER_TANK_TILE_TYPE = 31;
@@ -18771,6 +19317,7 @@ function maybeFillTitleFromEnergy(tab) {
       '</div>';
     el.appendChild(wrap);
   }
+
 // Generated by tools/generate-weather-icon-fonts.mjs from
 // tools/weather-icons/parts.mjs. Do not edit by hand.
 // The device's filled, multi-color weather icons (weather_icon_table.h) as SVG
@@ -18820,6 +19367,7 @@ function maybeFillTitleFromEnergy(tab) {
     'weather-windy-variant': {tint: '#75AEB1', layers: [['#C3CCD8', 21], ['#A9C7E8', 22]]},
     'alert-circle-outline': {tint: '#E5533D', layers: [['#FFB020', 23]]},
   });
+
 
 function maybeFillTitleFromWeather(tab) {
     maybeFillTitleFromEntity(tab, '_weather_entity');
@@ -19286,6 +19834,7 @@ function maybeFillTitleFromWeather(tab) {
   }
   const weatherPreviewMeasure = {context: null};
 
+
 function maybeFillTitleFromScene(tab) {
     const prefix = tab;
     const typeSel = document.getElementById(prefix + '_tile_type');
@@ -19319,6 +19868,7 @@ function maybeFillTitleFromScene(tab) {
     if (sceneEl) sceneEl.value = '';
     resetIconColorFields(tab);
   }
+
 
 function normalizeIconName(value) {
     let icon = String(value || '').trim().toLowerCase();
@@ -19533,6 +20083,7 @@ function normalizeIconName(value) {
     if (border) border.checked = true;
     resetIconColorFields(tab);
   }
+
 
 function maybeFillTitleFromSwitch(tab) {
     maybeFillTitleFromEntity(tab, '_switch_entity');
@@ -20110,6 +20661,7 @@ function maybeFillTitleFromSwitch(tab) {
     syncSwitchChoices(tab);
   }
 
+
   function parseCoverPreviewPayload(value) {
     const out = {
       state: 'unknown',
@@ -20327,6 +20879,7 @@ function maybeFillTitleFromSwitch(tab) {
     if (popup) popup.value = '1';
     if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
   }
+
   // Lock (24), Alarm panel (25) and Fan (26): the Switch tile's header with
   // a control bar (types/device/device_tile.cpp); Vacuum (29) with its
   // buttons and map (types/vacuum/vacuum_tile.cpp). The preview mirrors the
@@ -20799,6 +21352,7 @@ function maybeFillTitleFromSwitch(tab) {
   function loadVacuumFields(tab, data) { loadDeviceFields(tab, data, 'vacuum'); }
   function saveVacuumFields(tab, formData) { saveDeviceFields(tab, formData, 'vacuum'); }
   function resetVacuumFields(tab) { resetDeviceFields(tab, 'vacuum'); }
+
   // Calendar (27): up to four Home Assistant calendars in their own colors
   // (types/calendar/calendar_tile.cpp). The preview mirrors the device: the
   // events payload of /api/sensor_values calendar_values (calendar_events.h),
@@ -21211,6 +21765,7 @@ function maybeFillTitleFromSwitch(tab) {
     if (popup) popup.value = '1';
   }
 
+
 function maybeFillTitleFromMedia(tab) {
     maybeFillTitleFromEntity(tab, '_media_entity');
   }
@@ -21621,6 +22176,7 @@ function maybeFillTitleFromMedia(tab) {
     mediaPreviewBarsColor(el);
   }
 
+
   const CLIMATE_TILE_CONTENT = Object.freeze({
     AUTO: 0,
     EMPTY: 1,
@@ -21939,6 +22495,7 @@ function maybeFillTitleFromMedia(tab) {
     updateDraft(tab);
     scheduleAutoSave(tab);
   }
+
 
   let climateGridDragState = null;
   let climateGridDragPreview = null;
@@ -22276,6 +22833,7 @@ function maybeFillTitleFromMedia(tab) {
     }
     return true;
   }
+
 
   function climateEditorState(tab) {
     const entity = document.getElementById(
@@ -22665,6 +23223,7 @@ function maybeFillTitleFromMedia(tab) {
       '<strong>' + escapeHtml(info.value) + '</strong></div>';
   }
 
+
   function selectClimateEditorItem(
       tab, index, cellIndex = -1, valueOverride = null) {
     const source = index >= 0
@@ -22789,6 +23348,7 @@ function maybeFillTitleFromMedia(tab) {
     });
     storeClimateGeometry(tab, stored);
   }
+
 
   function bindClimateMiniGrid(tab) {
     const grid = document.getElementById(
@@ -23316,6 +23876,7 @@ function maybeFillTitleFromMedia(tab) {
     }
   }
 
+
   function syncClimateSlotFields(
       tab, finalizePreviewSelection = false) {
     if (Number(document.getElementById(tab + '_tile_type')?.value) !== 17) {
@@ -23585,6 +24146,7 @@ function maybeFillTitleFromMedia(tab) {
     syncClimateSlotFields(tab, true);
     maybeFillTitleFromEntity(tab, '_climate_entity');
   }
+
 
   function parseClimatePreviewPayload(value) {
     const out = {
@@ -24109,6 +24671,7 @@ function maybeFillTitleFromMedia(tab) {
       '</div>';
   }
 
+
   function saveClimateFields(tab, formData) {
     saveIconColorFields(tab, formData);
     const packed = packClimateSlotConfig(tab);
@@ -24159,6 +24722,7 @@ function maybeFillTitleFromMedia(tab) {
     syncClimateSlotFields(tab);
   }
   bindClimatePreviewSelection();
+
   // The Camera tile's picture (src/types/camera/picture.h), kept in fields
   // the tile does not use otherwise: sensor_display_mode 1 = the picture,
   // sensor_decimals its placement (0 fill, 1 fit, 2 original), image_slideshow_sec
@@ -25059,6 +25623,7 @@ function maybeFillTitleFromMedia(tab) {
       .catch(() => input.setAttribute('aria-invalid', 'true'));
   });
 
+
 function loadAnimationFields(tab, data) {
     const el = document.getElementById(tab + '_animation_file');
     if (el) {
@@ -25124,6 +25689,7 @@ function loadAnimationFields(tab, data) {
     const zoomLbl = document.getElementById(tab + '_animation_zoom_val');
     if (zoomLbl) zoomLbl.textContent = '100';
   }
+
 
 function getClockPreviewLanguage() {
     return document.getElementById('language')?.value || document.documentElement.lang || 'en';
@@ -25793,6 +26359,7 @@ function getClockPreviewLanguage() {
     text.style.height = (l.textH * scale) + 'px';
   }
 
+
 // types/text/text_options.h: the alignment in sensor_gauge_max, bits 11-12
   // horizontal (0 centered, 1 left, 2 right), 13-14 vertical (0 middle,
   // 1 top, 2 bottom); the low bits keep 100 (a tile saved before).
@@ -25879,6 +26446,7 @@ function getClockPreviewLanguage() {
       if (el) el.value = '0';
     }
   }
+
 
   // Timer tile (types/timer, type 30): the shared fields (title, icon, icon
   // colors) and the preset's length (timer_length in seconds, kept in
@@ -25976,6 +26544,7 @@ function getClockPreviewLanguage() {
     return html + '<div class="tile-switch"><i class="mdi mdi-play"></i><span>' +
       escapeHtml(timerPreviewText('start', 'Start')) + '</span></div>';
   }
+
   function isEditablePreview(kind) { return ['number', 'select', 'datetime'].includes(kind); }
   // The preview's value as HTML: a number's unit a step smaller after it
   // (.tile-unit, like the panel's value_unit::show).
@@ -26002,6 +26571,7 @@ function getClockPreviewLanguage() {
     }
     return String(value.state);
   }
+
 
   function loadNumberFields(tab, data) {
     loadIconColorFields(tab, data);
@@ -26043,6 +26613,7 @@ function getClockPreviewLanguage() {
       tab + '_number_popup_open_mode');
     if (popup) popup.value = '1';
   }
+
 
   function loadSelectFields(tab, data) {
     loadIconColorFields(tab, data);
@@ -26086,6 +26657,7 @@ function getClockPreviewLanguage() {
       tab + '_select_popup_open_mode');
     if (popup) popup.value = '1';
   }
+
 
   function loadDateTimeFields(tab, data) {
     loadIconColorFields(tab, data);

@@ -57,6 +57,7 @@
 #include "src/ui/ui_manager.h"
 #include "src/video/camera_stream.h"
 #include "src/video/local_camera/local_camera.h"
+#include "src/audio/audio_out.h"
 #include "src/web/server/web_admin.h"
 
 WiFiClass WiFi;
@@ -648,3 +649,18 @@ void WebAdminServer::handleCrashLogDownload() {
 void WebAdminServer::handleSdDiagnosticsDownload() {
   server.send(404, "text/plain", "No SD diagnostics");
 }
+void WebAdminServer::handleAudio() {
+  server.send(200, "application/json",
+              "{\"success\":true,\"audio\":{\"panel_available\":false,\"panel\":false,\"speakers\":[]}}");
+}
+void WebAdminServer::handleAudioTest() {
+  sendNotSupportedOnLinux(server, "audio");
+}
+
+namespace audio_out {
+bool panelAvailable() { return false; }
+bool anyOutput() { return false; }
+String summary(const i18n::Strings& tr) {
+  return String(tr.audio_none ? tr.audio_none : "Silent");
+}
+}  // namespace audio_out
