@@ -21,6 +21,7 @@
 #include "weather_icon_packs.h"
 #include "web_server_linux.h"
 
+#include "src/audio/audio_out.h"
 #include "src/core/config/config_manager.h"
 #include "src/core/firmware/firmware_version.h"
 #include "src/core/i18n/i18n.h"
@@ -31,6 +32,7 @@
 #include "src/network/bridge/ha_bridge_config.h"
 #include "src/network/mqtt/mqtt_handlers.h"
 #include "src/network/mqtt/mqtt_topics.h"
+#include "src/network/network_manager.h"
 #include "src/tiles/config/grid_layout.h"
 #include "src/tiles/config/new_panel_tiles.h"
 #include "src/tiles/config/tile_config.h"
@@ -54,6 +56,7 @@
 #include "src/types/energy/renderer.h"
 #include "src/types/media/renderer.h"
 #include "src/types/navigate/renderer.h"
+#include "src/types/pixelanim/renderer.h"
 #include "src/types/power_flow/flow_updates.h"
 #include "src/types/power_flow/renderer.h"
 #include "src/types/buffer_tank/renderer.h"
@@ -61,6 +64,7 @@
 #include "src/types/sensor/renderer.h"
 #include "src/types/switch/renderer.h"
 #include "src/types/text/renderer.h"
+#include "src/types/timer/renderer.h"
 #include "src/types/vacuum/vacuum_control.h"
 #include "src/types/vacuum/vacuum_map.h"
 #include "src/types/vacuum/vacuum_tile.h"
@@ -77,11 +81,17 @@
 #include "src/ui/popups/media/media_popup.h"
 #include "src/ui/popups/pin/pin_popup.h"
 #include "src/ui/popups/popup_open.h"
+#include "src/ui/popups/popup_shell.h"
 #include "src/ui/popups/sensor/sensor_popup.h"
 #include "src/ui/popups/vacuum/vacuum_popup.h"
 #include "src/ui/popups/weather/weather_popup.h"
+#include "src/ui/screensaver/screensaver_config.h"
 #include "src/ui/shared/ui_theme.h"
 #include "src/ui/startup/hometiles_logo.h"
+#include "src/ui/status/message_banner.h"
+#include "src/ui/status/message_settings.h"
+#include "src/ui/status/panel_messages.h"
+#include "src/ui/timers/voice_timers.h"
 #include "src/web/server/web_admin.h"
 
 namespace {
@@ -106,22 +116,51 @@ uint32_t monotonicMs() {
   return millis();
 }
 
+struct SwipeState {
+  bool tracking = false;
+  bool dragging = false;
+  bool suppress_click = false;
+  lv_indev_t* indev = nullptr;
+  lv_obj_t* pressed_obj = nullptr;
+  lv_point_t start_pt{0, 0};
+  int32_t last_dx = 0;
+  uint32_t start_ms = 0;
+};
+
 struct AppState {
   RuntimeConfig* cfg = nullptr;
-  const DisplayBackend* display = nullptr;
+  DisplayBackend* display = nullptr;
   const EvdevTouchInput* touch = nullptr;
   BridgeWorker* bridge = nullptr;
   uint16_t web_port = 0;
 
   uint16_t active_folder = 0;
   uint16_t pending_folder = 0;
+  int pending_slide_dir = 0;
   bool folder_switch_pending = false;
+  uint32_t restart_at_ms = 0;
   std::atomic<bool> rebuild_pending{false};
   std::atomic<uint8_t> theme_mode{0};  // 0 = dark, 1 = light
 
   lv_obj_t* head_bar = nullptr;
   lv_obj_t* grid_container = nullptr;
   lv_obj_t* status_label = nullptr;
+  lv_obj_t* notify_btn = nullptr;
+  lv_obj_t* notify_label = nullptr;
+  lv_obj_t* notify_overlay = nullptr;
+  uint32_t last_msg_gen = UINT32_MAX;
+  lv_obj_t* screensaver_overlay = nullptr;
+  lv_obj_t* screensaver_time_lbl = nullptr;
+  lv_obj_t* screensaver_date_lbl = nullptr;
+  uint32_t last_activity_ms = 0;
+  uint32_t last_screensaver_tick_ms = 0;
+  uint32_t last_auto_cycle_ms = 0;
+  bool dpms_asleep = false;
+  lv_obj_t* swipe_hint_pill = nullptr;
+  lv_obj_t* swipe_hint_label = nullptr;
+  int32_t grid_base_x = 0;
+  std::vector<uint16_t> dashboard_pages;
+  SwipeState swipe{};
 
   TileGridConfig active_grid{};
   std::vector<int32_t> col_dsc;
@@ -280,6 +319,9 @@ void subscribeGridAndBridgeTopics(BridgeWorker& bridge, const TileGridConfig& gr
     bridge.enqueueSubscribe(dev_base + "/stat/lock");
     bridge.enqueueSubscribe(dev_base + "/stat/alarm");
     bridge.enqueueSubscribe(dev_base + "/stat/camera");
+    if (const char* msg_topic = panel_messages::commandTopic()) {
+      bridge.enqueueSubscribe(msg_topic);
+    }
   }
   subscribeGridEntityTopics(bridge, grid);
 
@@ -300,6 +342,7 @@ void subscribeGridAndBridgeTopics(BridgeWorker& bridge, const TileGridConfig& gr
 }
 
 void buildScreen(AppState& app);
+void hideLinuxScreensaver(AppState& app);
 
 void onToggleModeClicked(lv_event_t* e) {
   auto* app = static_cast<AppState*>(lv_event_get_user_data(e));
@@ -355,20 +398,54 @@ std::vector<uint16_t> collectDashboardPages() {
   return pages;
 }
 
-void switchPageByDelta(AppState* app, int delta) {
-  if (!app) return;
-  const std::vector<uint16_t> pages = collectDashboardPages();
-  if (pages.size() <= 1) return;
+std::string folderDisplayName(uint16_t folder_id) {
+  if (folder_id == 0) return "Home";
+  const FolderEntry* fe = tileConfig.getFolder(folder_id);
+  if (fe && fe->name[0] != '\0') return std::string(fe->name);
+  return "Folder " + std::to_string(folder_id);
+}
+
+uint16_t neighborDashboardPage(const AppState& app, int delta) {
+  const auto& pages = app.dashboard_pages;
+  if (pages.size() <= 1) return app.active_folder;
   size_t pos = 0;
   for (size_t i = 0; i < pages.size(); ++i) {
-    if (pages[i] == app->active_folder) {
+    if (pages[i] == app.active_folder) {
       pos = i;
       break;
     }
   }
   const size_t next = (pos + pages.size() + static_cast<size_t>(delta)) % pages.size();
-  if (pages[next] != app->active_folder) {
-    app->pending_folder = pages[next];
+  return pages[next];
+}
+
+void gridAnimExecX(void* obj, int32_t v) {
+  lv_obj_set_x(static_cast<lv_obj_t*>(obj), v);
+}
+
+void animateGridX(lv_obj_t* grid, int32_t from_x, int32_t to_x, uint32_t duration_ms) {
+  if (!grid) return;
+  lv_anim_delete(grid, gridAnimExecX);
+  lv_obj_set_x(grid, from_x);
+  if (from_x == to_x || duration_ms == 0) return;
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, grid);
+  lv_anim_set_values(&a, from_x, to_x);
+  lv_anim_set_duration(&a, duration_ms);
+  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+  lv_anim_set_exec_cb(&a, gridAnimExecX);
+  lv_anim_start(&a);
+}
+
+void switchPageByDelta(AppState* app, int delta) {
+  if (!app) return;
+  if (app->dashboard_pages.empty()) app->dashboard_pages = collectDashboardPages();
+  if (app->dashboard_pages.size() <= 1) return;
+  const uint16_t target = neighborDashboardPage(*app, delta);
+  if (target != app->active_folder) {
+    app->pending_folder = target;
+    app->pending_slide_dir = (delta >= 0) ? +1 : -1;
     app->folder_switch_pending = true;
     std::printf("[Swipe] Switching dashboard page %u -> %u\n",
                 static_cast<unsigned>(app->active_folder),
@@ -376,18 +453,551 @@ void switchPageByDelta(AppState* app, int delta) {
   }
 }
 
-void onScreenGesture(lv_event_t* e) {
-  auto* app = static_cast<AppState*>(lv_event_get_user_data(e));
-  lv_indev_t* indev = lv_indev_active();
-  if (!app || !indev) return;
-  const lv_dir_t dir = lv_indev_get_gesture_dir(indev);
-  if (dir == LV_DIR_LEFT) {
-    lv_indev_wait_release(indev);
-    switchPageByDelta(app, +1);
-  } else if (dir == LV_DIR_RIGHT) {
-    lv_indev_wait_release(indev);
-    switchPageByDelta(app, -1);
+bool isSwipeBlockedObject(lv_obj_t* obj, lv_obj_t* head_bar) {
+  for (lv_obj_t* cur = obj; cur; cur = lv_obj_get_parent(cur)) {
+    if (cur == head_bar) return true;
+    if (lv_obj_check_type(cur, &lv_slider_class) ||
+        lv_obj_check_type(cur, &lv_arc_class)) {
+      return true;
+    }
   }
+  return false;
+}
+
+void updateSwipeHint(AppState& app, int32_t dx, int32_t commit_px) {
+  if (!app.swipe_hint_pill || !app.swipe_hint_label || !app.display) return;
+  if (dx == 0) {
+    lv_obj_set_hidden(app.swipe_hint_pill, true);
+    return;
+  }
+  const int delta = (dx < 0) ? +1 : -1;
+  const uint16_t target_id = neighborDashboardPage(app, delta);
+  const std::string name = folderDisplayName(target_id);
+  const std::string label = (delta > 0) ? (name + "  >") : ("<  " + name);
+  lv_label_set_text(app.swipe_hint_label, label.c_str());
+
+  const int32_t abs_dx = dx < 0 ? -dx : dx;
+  const bool ready = abs_dx >= commit_px;
+  lv_obj_set_style_bg_color(app.swipe_hint_pill,
+                            lv_color_hex(ready ? 0x2B7FFF : 0x2C2C2E), 0);
+  const int32_t opa = std::min<int32_t>(240, 110 + (abs_dx * 130) / std::max<int32_t>(1, commit_px));
+  lv_obj_set_style_bg_opa(app.swipe_hint_pill, static_cast<lv_opa_t>(opa), 0);
+  lv_obj_align(app.swipe_hint_pill,
+               (delta > 0) ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID,
+               (delta > 0) ? -24 : 24, 32);
+  lv_obj_set_hidden(app.swipe_hint_pill, false);
+  lv_obj_move_foreground(app.swipe_hint_pill);
+}
+
+void serviceSwipeDrag(AppState& app) {
+  SwipeState& s = app.swipe;
+  if (!s.tracking || !s.indev || !app.grid_container || !app.display) return;
+  if (lv_indev_get_state(s.indev) != LV_INDEV_STATE_PRESSED) return;
+
+  lv_point_t pt{};
+  lv_indev_get_point(s.indev, &pt);
+  const int32_t dx = pt.x - s.start_pt.x;
+  const int32_t dy = pt.y - s.start_pt.y;
+  const int32_t abs_dx = dx < 0 ? -dx : dx;
+  const int32_t abs_dy = dy < 0 ? -dy : dy;
+
+  if (!s.dragging) {
+    if (abs_dy >= 24 && abs_dy > abs_dx) {
+      s.tracking = false;
+      return;
+    }
+    if (abs_dx < 20 || abs_dx <= abs_dy) return;
+    s.dragging = true;
+    s.suppress_click = true;
+    lv_anim_delete(app.grid_container, gridAnimExecX);
+    if (s.pressed_obj) {
+      lv_obj_remove_state(s.pressed_obj, LV_STATE_PRESSED);
+    }
+  }
+
+  if (dx != s.last_dx) {
+    s.last_dx = dx;
+    lv_obj_set_x(app.grid_container, app.grid_base_x + dx);
+    const int32_t commit_px = std::max<int32_t>(120, app.display->logicalWidth() / 7);
+    updateSwipeHint(app, dx, commit_px);
+  }
+}
+
+void onPointerEvent(lv_event_t* e) {
+  auto* app = static_cast<AppState*>(lv_event_get_user_data(e));
+  lv_indev_t* indev = static_cast<lv_indev_t*>(lv_event_get_target(e));
+  if (!app || !indev) return;
+
+  const lv_event_code_t code = lv_event_get_code(e);
+  SwipeState& s = app->swipe;
+
+  if (code == LV_EVENT_PRESSED) {
+    app->last_activity_ms = millis();
+    if (app->dpms_asleep && app->display) {
+      app->display->setDpmsPower(true);
+      app->dpms_asleep = false;
+      lv_indev_stop_processing(indev);
+      s.suppress_click = true;
+      return;
+    }
+    if (app->screensaver_overlay) {
+      hideLinuxScreensaver(*app);
+      lv_indev_stop_processing(indev);
+      s.suppress_click = true;
+      return;
+    }
+    s.tracking = false;
+    s.dragging = false;
+    s.suppress_click = false;
+    s.pressed_obj = nullptr;
+    s.last_dx = 0;
+    if (popup_shell_active() || !app->grid_container || app->dashboard_pages.size() <= 1) {
+      return;
+    }
+    auto* obj = static_cast<lv_obj_t*>(lv_event_get_param(e));
+    if (isSwipeBlockedObject(obj, app->head_bar)) return;
+    lv_indev_get_point(indev, &s.start_pt);
+    s.indev = indev;
+    s.pressed_obj = obj;
+    s.start_ms = millis();
+    s.tracking = true;
+    return;
+  }
+
+  if (code == LV_EVENT_RELEASED) {
+    if (!s.tracking) return;
+    s.tracking = false;
+    s.pressed_obj = nullptr;
+    if (!s.dragging) return;
+
+    s.dragging = false;
+    if (app->swipe_hint_pill) lv_obj_set_hidden(app->swipe_hint_pill, true);
+    lv_indev_stop_processing(indev);
+
+    const int32_t screen_w = app->display ? app->display->logicalWidth() : 1920;
+    const int32_t commit_px = std::max<int32_t>(120, screen_w / 7);
+    const int32_t abs_dx = s.last_dx < 0 ? -s.last_dx : s.last_dx;
+    const uint32_t elapsed = millis() - s.start_ms;
+    const bool fast_flick = (elapsed <= 280) && (abs_dx >= 70);
+
+    if (abs_dx >= commit_px || fast_flick) {
+      switchPageByDelta(app, (s.last_dx < 0) ? +1 : -1);
+    } else if (app->grid_container) {
+      animateGridX(app->grid_container, app->grid_base_x + s.last_dx, app->grid_base_x, 160);
+    }
+    return;
+  }
+
+  if (s.suppress_click &&
+      (code == LV_EVENT_CLICKED || code == LV_EVENT_SHORT_CLICKED ||
+       code == LV_EVENT_LONG_PRESSED || code == LV_EVENT_LONG_PRESSED_REPEAT)) {
+    lv_indev_stop_processing(indev);
+    if (code == LV_EVENT_CLICKED) s.suppress_click = false;
+  }
+}
+
+void closeNotificationList(AppState& app) {
+  if (app.notify_overlay) {
+    lv_obj_delete(app.notify_overlay);
+    app.notify_overlay = nullptr;
+  }
+}
+
+void hideLinuxScreensaver(AppState& app) {
+  if (app.screensaver_overlay) {
+    lv_obj_delete(app.screensaver_overlay);
+    app.screensaver_overlay = nullptr;
+    app.screensaver_time_lbl = nullptr;
+    app.screensaver_date_lbl = nullptr;
+  }
+}
+
+void updateLinuxScreensaverClock(AppState& app) {
+  if (!app.screensaver_time_lbl || !app.screensaver_date_lbl) return;
+  const std::time_t now_t = std::time(nullptr);
+  std::tm lt{};
+  localtime_r(&now_t, &lt);
+  char tbuf[16];
+  std::snprintf(tbuf, sizeof(tbuf), "%02d:%02d", lt.tm_hour, lt.tm_min);
+  lv_label_set_text(app.screensaver_time_lbl, tbuf);
+  char dbuf[32];
+  std::snprintf(dbuf, sizeof(dbuf), "%02d.%02d.%04d",
+                lt.tm_mday, lt.tm_mon + 1, lt.tm_year + 1900);
+  lv_label_set_text(app.screensaver_date_lbl, dbuf);
+}
+
+void showLinuxScreensaver(AppState& app) {
+  if (app.screensaver_overlay || !app.display) return;
+  lv_obj_t* ov = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(ov, app.display->logicalWidth(), app.display->logicalHeight());
+  lv_obj_set_pos(ov, 0, 0);
+  lv_obj_set_style_bg_color(ov, lv_color_hex(0x000000), 0);
+  lv_obj_set_style_bg_opa(ov, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(ov, 0, 0);
+  lv_obj_set_style_radius(ov, 0, 0);
+  lv_obj_set_scrollbar_mode(ov, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_add_event_cb(
+      ov,
+      [](lv_event_t* e) {
+        auto* a = static_cast<AppState*>(lv_event_get_user_data(e));
+        if (!a) return;
+        a->last_activity_ms = millis();
+        hideLinuxScreensaver(*a);
+      },
+      LV_EVENT_CLICKED, &app);
+
+  app.screensaver_time_lbl = lv_label_create(ov);
+  lv_obj_set_style_text_font(app.screensaver_time_lbl, &ui_font_96, 0);
+  lv_obj_set_style_text_color(app.screensaver_time_lbl, lv_color_hex(0xE0E0E0), 0);
+  lv_obj_align(app.screensaver_time_lbl, LV_ALIGN_CENTER, 0, -28);
+
+  app.screensaver_date_lbl = lv_label_create(ov);
+  lv_obj_set_style_text_font(app.screensaver_date_lbl, &ui_font_28, 0);
+  lv_obj_set_style_text_color(app.screensaver_date_lbl, lv_color_hex(0x8E8E93), 0);
+  lv_obj_align(app.screensaver_date_lbl, LV_ALIGN_CENTER, 0, 44);
+
+  app.screensaver_overlay = ov;
+  app.last_screensaver_tick_ms = 0;
+  updateLinuxScreensaverClock(app);
+}
+
+void serviceScreensaverAndSleep(AppState& app) {
+  if (!app.display) return;
+  const uint32_t now = millis();
+  if (app.last_activity_ms == 0) app.last_activity_ms = now;
+  const DeviceConfig& dcfg = configManager.getConfig();
+  const uint32_t idle_s = static_cast<uint32_t>(now - app.last_activity_ms) / 1000u;
+
+  if (dcfg.auto_sleep_enabled && dcfg.auto_sleep_seconds >= 5 &&
+      !app.dpms_asleep && idle_s >= dcfg.auto_sleep_seconds) {
+    hideLinuxScreensaver(app);
+    if (app.display->setDpmsPower(false)) {
+      app.dpms_asleep = true;
+    }
+    return;
+  }
+
+  if (!app.dpms_asleep && dcfg.auto_screensaver_enabled && dcfg.auto_screensaver_seconds >= 5) {
+    if (!app.screensaver_overlay && idle_s >= dcfg.auto_screensaver_seconds) {
+      showLinuxScreensaver(app);
+    }
+  }
+
+  if (app.screensaver_overlay &&
+      (app.last_screensaver_tick_ms == 0 ||
+       static_cast<uint32_t>(now - app.last_screensaver_tick_ms) >= 1000u)) {
+    app.last_screensaver_tick_ms = now;
+    updateLinuxScreensaverClock(app);
+  }
+}
+
+bool hasVisibleTopOverlay(const AppState& app) {
+  lv_obj_t* top = lv_layer_top();
+  if (!top) return false;
+  const uint32_t count = lv_obj_get_child_count(top);
+  for (uint32_t i = 0; i < count; ++i) {
+    lv_obj_t* child = lv_obj_get_child(top, static_cast<int32_t>(i));
+    if (!child || child == app.swipe_hint_pill) continue;
+    if (!lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string sanitizeAutoCyclePagesCsv(const std::string& raw) {
+  std::vector<uint16_t> seen;
+  std::string out;
+  size_t pos = 0;
+  while (pos < raw.size()) {
+    size_t comma = raw.find(',', pos);
+    if (comma == std::string::npos) comma = raw.size();
+    std::string tok = raw.substr(pos, comma - pos);
+    pos = comma + 1;
+    // Trim whitespace
+    size_t s = 0;
+    while (s < tok.size() && std::isspace(static_cast<unsigned char>(tok[s]))) ++s;
+    size_t e = tok.size();
+    while (e > s && std::isspace(static_cast<unsigned char>(tok[e - 1]))) --e;
+    tok = tok.substr(s, e - s);
+    if (tok.empty()) continue;
+    bool all_digits = true;
+    for (char c : tok) {
+      if (!std::isdigit(static_cast<unsigned char>(c))) {
+        all_digits = false;
+        break;
+      }
+    }
+    if (!all_digits) continue;
+    const unsigned long id = std::strtoul(tok.c_str(), nullptr, 10);
+    if (id > 0xFFFEu) continue;
+    const uint16_t fid = static_cast<uint16_t>(id);
+    if (std::find(seen.begin(), seen.end(), fid) == seen.end()) {
+      seen.push_back(fid);
+      if (!out.empty()) out += ',';
+      out += std::to_string(fid);
+    }
+  }
+  return out;
+}
+
+void serviceDashboardAutoCycle(AppState& app, const RuntimeConfig& cfg) {
+  if (cfg.auto_cycle_sec < 5) return;
+  if (app.dpms_asleep || app.screensaver_overlay || app.notify_overlay ||
+      app.swipe.dragging || app.folder_switch_pending || app.rebuild_pending.load()) {
+    return;
+  }
+  if (hasVisibleTopOverlay(app)) return;
+
+  const uint32_t now = millis();
+  if (cfg.auto_cycle_pause_sec > 0 && app.last_activity_ms != 0) {
+    const uint32_t since_touch_ms = static_cast<uint32_t>(now - app.last_activity_ms);
+    if (since_touch_ms < static_cast<uint32_t>(cfg.auto_cycle_pause_sec) * 1000u) {
+      return;
+    }
+  }
+
+  std::vector<uint16_t> cycle_pages;
+  if (cfg.auto_cycle_pages.empty()) {
+    cycle_pages = app.dashboard_pages;
+  } else {
+    std::vector<uint16_t> allowed;
+    size_t pos = 0;
+    while (pos < cfg.auto_cycle_pages.size()) {
+      size_t comma = cfg.auto_cycle_pages.find(',', pos);
+      if (comma == std::string::npos) comma = cfg.auto_cycle_pages.size();
+      const std::string tok = cfg.auto_cycle_pages.substr(pos, comma - pos);
+      pos = comma + 1;
+      if (!tok.empty()) {
+        allowed.push_back(static_cast<uint16_t>(std::strtoul(tok.c_str(), nullptr, 10)));
+      }
+    }
+    for (uint16_t fid : app.dashboard_pages) {
+      if (std::find(allowed.begin(), allowed.end(), fid) != allowed.end()) {
+        cycle_pages.push_back(fid);
+      }
+    }
+  }
+  if (cycle_pages.size() < 2) return;
+
+  if (app.last_auto_cycle_ms == 0) {
+    app.last_auto_cycle_ms = now;
+    return;
+  }
+  if (static_cast<uint32_t>(now - app.last_auto_cycle_ms) <
+      static_cast<uint32_t>(cfg.auto_cycle_sec) * 1000u) {
+    return;
+  }
+
+  uint16_t next_folder = cycle_pages.front();
+  for (size_t i = 0; i < cycle_pages.size(); ++i) {
+    if (cycle_pages[i] == app.active_folder) {
+      next_folder = cycle_pages[(i + 1) % cycle_pages.size()];
+      break;
+    }
+  }
+  app.last_auto_cycle_ms = now;
+  if (next_folder != app.active_folder) {
+    app.pending_folder = next_folder;
+    app.pending_slide_dir = +1;
+    app.folder_switch_pending = true;
+  }
+}
+
+void openNotificationList(AppState& app) {
+  closeNotificationList(app);
+  if (!app.display) return;
+  panel_messages::markAllSeen();
+
+  lv_obj_t* ov = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(ov, app.display->logicalWidth(), app.display->logicalHeight());
+  lv_obj_set_pos(ov, 0, 0);
+  lv_obj_set_style_bg_color(ov, lv_color_hex(0x000000), 0);
+  lv_obj_set_style_bg_opa(ov, LV_OPA_60, 0);
+  lv_obj_set_style_border_width(ov, 0, 0);
+  lv_obj_set_style_radius(ov, 0, 0);
+  lv_obj_set_scrollbar_mode(ov, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_add_event_cb(
+      ov,
+      [](lv_event_t* e) {
+        if (lv_event_get_target(e) != lv_event_get_current_target(e)) return;
+        auto* a = static_cast<AppState*>(lv_event_get_user_data(e));
+        if (a) closeNotificationList(*a);
+      },
+      LV_EVENT_CLICKED, &app);
+
+  const int32_t cw = std::min<int32_t>(680, app.display->logicalWidth() - 48);
+  const int32_t ch = std::min<int32_t>(560, app.display->logicalHeight() - 64);
+  lv_obj_t* card = lv_obj_create(ov);
+  lv_obj_set_size(card, cw, ch);
+  lv_obj_center(card);
+  lv_obj_set_style_bg_color(card, lv_color_hex(ui_theme::popup_card()), 0);
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(card, 24, 0);
+  lv_obj_set_style_border_width(card, 1, 0);
+  lv_obj_set_style_border_color(card, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_set_style_border_opa(card, 40, 0);
+  lv_obj_set_style_pad_all(card, 20, 0);
+  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(card, 12, 0);
+  lv_obj_set_scrollbar_mode(card, LV_SCROLLBAR_MODE_OFF);
+
+  lv_obj_t* hdr = lv_obj_create(card);
+  lv_obj_set_size(hdr, LV_PCT(100), LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_opa(hdr, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(hdr, 0, 0);
+  lv_obj_set_style_pad_all(hdr, 0, 0);
+  lv_obj_set_flex_flow(hdr, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(hdr, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+  const auto& tr = i18n::strings(configManager.getConfig().language);
+  lv_obj_t* title = lv_label_create(hdr);
+  lv_label_set_text(title, tr.notify_title);
+  lv_obj_set_style_text_font(title, &ui_font_28, 0);
+  lv_obj_set_style_text_color(title, lv_color_hex(ui_theme::text()), 0);
+
+  lv_obj_t* btns = lv_obj_create(hdr);
+  lv_obj_set_size(btns, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_opa(btns, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(btns, 0, 0);
+  lv_obj_set_style_pad_all(btns, 0, 0);
+  lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
+  lv_obj_set_style_pad_column(btns, 10, 0);
+
+  if (panel_messages::count() > 0) {
+    lv_obj_t* clear_btn = lv_button_create(btns);
+    lv_obj_set_style_bg_color(clear_btn, lv_color_hex(0x3A3A3C), 0);
+    lv_obj_set_style_radius(clear_btn, 14, 0);
+    lv_obj_set_style_pad_hor(clear_btn, 16, 0);
+    lv_obj_set_style_pad_ver(clear_btn, 10, 0);
+    lv_obj_add_event_cb(
+        clear_btn,
+        [](lv_event_t* e) {
+          panel_messages::clearAll();
+          auto* a = static_cast<AppState*>(lv_event_get_user_data(e));
+          if (a) closeNotificationList(*a);
+        },
+        LV_EVENT_CLICKED, &app);
+    lv_obj_t* cl = lv_label_create(clear_btn);
+    lv_label_set_text(cl, tr.notify_clear);
+    lv_obj_set_style_text_font(cl, &ui_font_20, 0);
+    lv_obj_set_style_text_color(cl, lv_color_hex(0xFFFFFF), 0);
+  }
+
+  lv_obj_t* close_btn = lv_button_create(btns);
+  lv_obj_set_style_bg_color(close_btn, lv_color_hex(0x3A3A3C), 0);
+  lv_obj_set_style_radius(close_btn, 14, 0);
+  lv_obj_set_style_pad_hor(close_btn, 16, 0);
+  lv_obj_set_style_pad_ver(close_btn, 10, 0);
+  lv_obj_add_event_cb(
+      close_btn,
+      [](lv_event_t* e) {
+        auto* a = static_cast<AppState*>(lv_event_get_user_data(e));
+        if (a) closeNotificationList(*a);
+      },
+      LV_EVENT_CLICKED, &app);
+  lv_obj_t* xl = lv_label_create(close_btn);
+  lv_label_set_text(xl, "X");
+  lv_obj_set_style_text_font(xl, &ui_font_20, 0);
+  lv_obj_set_style_text_color(xl, lv_color_hex(0xFFFFFF), 0);
+
+  lv_obj_t* list = lv_obj_create(card);
+  lv_obj_set_size(list, LV_PCT(100), LV_PCT(100));
+  lv_obj_set_flex_grow(list, 1);
+  lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(list, 0, 0);
+  lv_obj_set_style_pad_all(list, 0, 0);
+  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(list, 10, 0);
+
+  const uint8_t cnt = panel_messages::count();
+  for (uint8_t i = 0; i < cnt; ++i) {
+    panel_message::Message msg{};
+    if (!panel_messages::at(i, &msg)) continue;
+    lv_obj_t* row = lv_obj_create(list);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    const uint32_t row_bg = (msg.has_color && msg.fill) ? msg.color : ui_theme::card();
+    lv_obj_set_style_bg_color(row, lv_color_hex(row_bg), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(row, 16, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_pad_hor(row, 16, 0);
+    lv_obj_set_style_pad_ver(row, 14, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 12, 0);
+
+    lv_obj_t* txt = lv_label_create(row);
+    lv_label_set_text(txt, msg.text);
+    lv_obj_set_style_text_font(txt, &ui_font_24, 0);
+    lv_obj_set_style_text_color(txt, lv_color_hex(0xFFFFFF), 0);
+    lv_label_set_long_mode(txt, LV_LABEL_LONG_WRAP);
+    lv_obj_set_flex_grow(txt, 1);
+
+    lv_obj_t* dbtn = lv_button_create(row);
+    lv_obj_set_style_bg_color(dbtn, lv_color_hex(0x2C2C2E), 0);
+    lv_obj_set_style_bg_opa(dbtn, LV_OPA_80, 0);
+    lv_obj_set_style_radius(dbtn, 12, 0);
+    lv_obj_set_style_pad_hor(dbtn, 12, 0);
+    lv_obj_set_style_pad_ver(dbtn, 8, 0);
+    auto* ctx = new std::pair<AppState*, std::string>(&app, std::string(msg.id));
+    lv_obj_add_event_cb(
+        dbtn,
+        [](lv_event_t* e) {
+          auto* c = static_cast<std::pair<AppState*, std::string>*>(lv_event_get_user_data(e));
+          if (!c) return;
+          panel_messages::dismiss(c->second.c_str());
+          if (panel_messages::count() == 0) {
+            closeNotificationList(*c->first);
+          } else {
+            openNotificationList(*c->first);
+          }
+        },
+        LV_EVENT_CLICKED, ctx);
+    lv_obj_add_event_cb(
+        dbtn,
+        [](lv_event_t* e) {
+          delete static_cast<std::pair<AppState*, std::string>*>(lv_event_get_user_data(e));
+        },
+        LV_EVENT_DELETE, ctx);
+    lv_obj_t* dl = lv_label_create(dbtn);
+    lv_label_set_text(dl, "X");
+    lv_obj_set_style_text_font(dl, &ui_font_16, 0);
+    lv_obj_set_style_text_color(dl, lv_color_hex(0xFFFFFF), 0);
+  }
+  app.notify_overlay = ov;
+}
+
+void onNotifyBellClicked(lv_event_t* e) {
+  auto* app = static_cast<AppState*>(lv_event_get_user_data(e));
+  if (!app) return;
+  if (app->notify_overlay) {
+    closeNotificationList(*app);
+  } else if (panel_messages::count() > 0) {
+    openNotificationList(*app);
+  }
+}
+
+void refreshNotifyBell(AppState& app) {
+  const uint32_t gen = panel_messages::generation();
+  if (gen == app.last_msg_gen) return;
+  app.last_msg_gen = gen;
+  if (!app.notify_btn || !app.notify_label) return;
+  const uint8_t cnt = panel_messages::count();
+  if (cnt == 0) {
+    lv_obj_set_hidden(app.notify_btn, true);
+    return;
+  }
+  panel_message::Message latest{};
+  uint32_t bg = 0xFF9800;
+  if (panel_messages::at(0, &latest) && latest.has_color) {
+    bg = latest.color;
+  }
+  lv_obj_set_style_bg_color(app.notify_btn, lv_color_hex(bg), 0);
+  char buf[24];
+  std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(cnt));
+  lv_label_set_text(app.notify_label, buf);
+  lv_obj_set_hidden(app.notify_btn, false);
 }
 
 void onPagePillClicked(lv_event_t* e) {
@@ -397,6 +1007,13 @@ void onPagePillClicked(lv_event_t* e) {
   const uint16_t target_id =
       static_cast<uint16_t>(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(btn)));
   if (target_id != app->active_folder) {
+    size_t cur_idx = 0;
+    size_t tgt_idx = 0;
+    for (size_t i = 0; i < app->dashboard_pages.size(); ++i) {
+      if (app->dashboard_pages[i] == app->active_folder) cur_idx = i;
+      if (app->dashboard_pages[i] == target_id) tgt_idx = i;
+    }
+    app->pending_slide_dir = (tgt_idx >= cur_idx) ? +1 : -1;
     app->pending_folder = target_id;
     app->folder_switch_pending = true;
   }
@@ -469,6 +1086,12 @@ lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
       break;
     case TILE_CALENDAR:
       obj = render_calendar_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_PIXELANIM:
+      obj = render_pixelanim_tile(parent, col, row, tile, index);
+      break;
+    case TILE_TIMER:
+      obj = render_timer_tile(parent, col, row, tile, index);
       break;
     case TILE_FOLDER:
     case TILE_SETTINGS:
@@ -587,7 +1210,10 @@ void buildScreen(AppState& app) {
   lv_obj_set_style_pad_column(controls, 12, 0);
   lv_obj_align(controls, LV_ALIGN_RIGHT_MID, 0, 0);
 
-  const std::vector<uint16_t> pages = collectDashboardPages();
+  if (app.dashboard_pages.empty()) {
+    app.dashboard_pages = collectDashboardPages();
+  }
+  const std::vector<uint16_t>& pages = app.dashboard_pages;
   if (pages.size() > 1) {
     for (uint16_t pid : pages) {
       lv_obj_t* pill = lv_button_create(controls);
@@ -621,6 +1247,20 @@ void buildScreen(AppState& app) {
     lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), 0);
   }
 
+  app.notify_btn = lv_button_create(controls);
+  lv_obj_set_style_bg_color(app.notify_btn, lv_color_hex(0xFF9800), 0);
+  lv_obj_set_style_radius(app.notify_btn, 14, 0);
+  lv_obj_set_style_pad_hor(app.notify_btn, 14, 0);
+  lv_obj_set_style_pad_ver(app.notify_btn, 10, 0);
+  lv_obj_add_event_cb(app.notify_btn, onNotifyBellClicked, LV_EVENT_CLICKED, &app);
+  app.notify_label = lv_label_create(app.notify_btn);
+  lv_label_set_text(app.notify_label, "0");
+  lv_obj_set_style_text_font(app.notify_label, &ui_font_20, 0);
+  lv_obj_set_style_text_color(app.notify_label, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_set_hidden(app.notify_btn, true);
+  app.last_msg_gen = UINT32_MAX;
+  refreshNotifyBell(app);
+
   lv_obj_t* theme_btn = lv_button_create(controls);
   lv_obj_set_style_bg_color(theme_btn, lv_color_hex(0x3A3A3C), 0);
   lv_obj_set_style_radius(theme_btn, 14, 0);
@@ -644,8 +1284,9 @@ void buildScreen(AppState& app) {
   app.row_dsc.assign(grid.rows + 1, LV_GRID_TEMPLATE_LAST);
   for (uint8_t r = 0; r < grid.rows; ++r) app.row_dsc[r] = grid.cell_h;
 
+  app.grid_base_x = grid.pad_left;
   app.grid_container = lv_obj_create(scr);
-  lv_obj_set_pos(app.grid_container, grid.pad_left, grid.pad_top);
+  lv_obj_set_pos(app.grid_container, app.grid_base_x, grid.pad_top);
   lv_obj_set_size(app.grid_container,
                   app.display->logicalWidth() - grid.pad_left - grid.pad_right,
                   app.display->logicalHeight() - grid.pad_top - grid.pad_bottom);
@@ -667,6 +1308,35 @@ void buildScreen(AppState& app) {
     if (t.type == TILE_EMPTY || t.layout_hidden) continue;
     if (!grid_layout::inside(t.col, t.row, t.span_w, t.span_h)) continue;
     renderTile(app.grid_container, t, static_cast<uint8_t>(i));
+  }
+
+  // Incoming-page edge badge shown while dragging between dashboards.
+  app.swipe_hint_pill = lv_obj_create(scr);
+  lv_obj_set_size(app.swipe_hint_pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_color(app.swipe_hint_pill, lv_color_hex(0x2C2C2E), 0);
+  lv_obj_set_style_bg_opa(app.swipe_hint_pill, LV_OPA_80, 0);
+  lv_obj_set_style_border_width(app.swipe_hint_pill, 0, 0);
+  lv_obj_set_style_radius(app.swipe_hint_pill, 20, 0);
+  lv_obj_set_style_pad_hor(app.swipe_hint_pill, 22, 0);
+  lv_obj_set_style_pad_ver(app.swipe_hint_pill, 12, 0);
+  lv_obj_set_scrollbar_mode(app.swipe_hint_pill, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_set_clickable(app.swipe_hint_pill, false);
+  lv_obj_set_hidden(app.swipe_hint_pill, true);
+  app.swipe_hint_label = lv_label_create(app.swipe_hint_pill);
+  lv_label_set_text(app.swipe_hint_label, "");
+  lv_obj_set_style_text_font(app.swipe_hint_label, &ui_font_24, 0);
+  lv_obj_set_style_text_color(app.swipe_hint_label, lv_color_hex(0xFFFFFF), 0);
+
+  app.swipe.tracking = false;
+  app.swipe.dragging = false;
+  app.swipe.pressed_obj = nullptr;
+  lv_obj_move_foreground(app.head_bar);
+
+  if (app.pending_slide_dir != 0) {
+    const int dir = app.pending_slide_dir;
+    app.pending_slide_dir = 0;
+    const int32_t offset = dir * (app.display->logicalWidth() / 3);
+    animateGridX(app.grid_container, app.grid_base_x + offset, app.grid_base_x, 180);
   }
 
   refreshActiveTilesFromCache();
@@ -720,6 +1390,9 @@ int main(int argc, char** argv) {
     ts.ha_prefix = (has_config && dcfg.ha_prefix[0]) ? dcfg.ha_prefix : "ha/statestream";
     mqttTopics.begin(ts);
   }
+  message_settings::begin();
+  audio_out::begin();
+  screensaverConfig.load();
   ui_theme::set(has_config ? configManager.getConfig().theme : 0);
 
   lv_init();
@@ -755,6 +1428,7 @@ int main(int argc, char** argv) {
 
   AppState app;
   app.cfg = &cfg;
+  setActiveRuntimeConfig(&cfg);
   app.display = &display;
   app.touch = &touch;
   app.bridge = &bridge;
@@ -817,6 +1491,93 @@ int main(int argc, char** argv) {
         webAdminServer.server.send(200, "application/json",
                                    String("{\"ok\":true,\"language\":\"") + lang + "\"}");
       });
+      webAdminServer.server.on("/api/display/resolution", HTTP_GET, [&]() {
+        String out = "{\"requested\":\"";
+        out += renderModeName(cfg.requested_mode);
+        out += "\",\"effective\":\"";
+        out += renderModeName(cfg.effective_mode);
+        out += "\",\"width\":";
+        out += String(display.logicalWidth());
+        out += ",\"height\":";
+        out += String(display.logicalHeight());
+        out += ",\"hardware_scaled\":";
+        out += display.isHardwareScaled() ? "true" : "false";
+        out += "}";
+        webAdminServer.server.send(200, "application/json", out);
+      });
+      webAdminServer.server.on("/api/display/resolution", HTTP_POST, [&]() {
+        const String val = webAdminServer.server.arg("resolution");
+        RenderMode mode = RenderMode::Auto;
+        if (!parseRenderMode(val.c_str(), mode)) {
+          webAdminServer.server.send(
+              400, "application/json",
+              "{\"ok\":false,\"error\":\"expected resolution=auto|1080p|720p\"}");
+          return;
+        }
+        cfg.requested_mode = mode;
+        const RenderMode next_eff = resolveRenderMode(mode, cfg.cpu_cores, cfg.board_model);
+        const bool saved = saveConfigFile(cfg.config_path, cfg);
+        std::printf("[Display] Resolution set via Web Admin: requested=%s effective=%s saved=%d\n",
+                    renderModeName(mode), renderModeName(next_eff), saved ? 1 : 0);
+        if (!saved) {
+          webAdminServer.server.send(500, "application/json",
+                                     "{\"ok\":false,\"error\":\"failed to save config\"}");
+          return;
+        }
+        const uint32_t now = millis();
+        app.restart_at_ms = (now + 300) ? (now + 300) : 1;
+        String out = "{\"ok\":true,\"requested\":\"";
+        out += renderModeName(mode);
+        out += "\",\"effective\":\"";
+        out += renderModeName(next_eff);
+        out += "\",\"restarting\":true}";
+        webAdminServer.server.send(200, "application/json", out);
+      });
+      webAdminServer.server.on("/api/display/autocycle", HTTP_GET, [&]() {
+        String out = "{\"ok\":true,\"interval_sec\":";
+        out += String(cfg.auto_cycle_sec);
+        out += ",\"pause_sec\":";
+        out += String(cfg.auto_cycle_pause_sec);
+        out += ",\"pages\":\"";
+        out += cfg.auto_cycle_pages.c_str();
+        out += "\"}";
+        webAdminServer.server.send(200, "application/json", out);
+      });
+      webAdminServer.server.on("/api/display/autocycle", HTTP_POST, [&]() {
+        if (webAdminServer.server.hasArg("interval_sec")) {
+          const int sec = webAdminServer.server.arg("interval_sec").toInt();
+          cfg.auto_cycle_sec =
+              (sec <= 0) ? 0 : static_cast<uint16_t>(std::clamp(sec, 5, 3600));
+        }
+        if (webAdminServer.server.hasArg("pause_sec")) {
+          const int psec = webAdminServer.server.arg("pause_sec").toInt();
+          cfg.auto_cycle_pause_sec =
+              static_cast<uint16_t>(std::clamp(psec, 0, 3600));
+        }
+        if (webAdminServer.server.hasArg("pages")) {
+          cfg.auto_cycle_pages =
+              sanitizeAutoCyclePagesCsv(webAdminServer.server.arg("pages").c_str());
+        }
+        app.last_auto_cycle_ms = millis();
+        const bool saved = saveConfigFile(cfg.config_path, cfg);
+        std::printf("[Display] Auto-cycle updated via Web Admin: interval=%us pause=%us pages='%s' saved=%d\n",
+                    static_cast<unsigned>(cfg.auto_cycle_sec),
+                    static_cast<unsigned>(cfg.auto_cycle_pause_sec),
+                    cfg.auto_cycle_pages.c_str(), saved ? 1 : 0);
+        if (!saved) {
+          webAdminServer.server.send(500, "application/json",
+                                     "{\"ok\":false,\"error\":\"failed to save config\"}");
+          return;
+        }
+        String out = "{\"ok\":true,\"interval_sec\":";
+        out += String(cfg.auto_cycle_sec);
+        out += ",\"pause_sec\":";
+        out += String(cfg.auto_cycle_pause_sec);
+        out += ",\"pages\":\"";
+        out += cfg.auto_cycle_pages.c_str();
+        out += "\"}";
+        webAdminServer.server.send(200, "application/json", out);
+      });
     }
   }
 
@@ -843,24 +1604,37 @@ int main(int argc, char** argv) {
     }
   });
 
-  lv_obj_add_event_cb(lv_screen_active(), onScreenGesture, LV_EVENT_GESTURE, &app);
+  for (lv_indev_t* indev = lv_indev_get_next(nullptr); indev; indev = lv_indev_get_next(indev)) {
+    if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
+      lv_indev_add_event_cb(indev, onPointerEvent, LV_EVENT_ALL, &app);
+    }
+  }
   buildScreen(app);
 
   uint32_t last_connect_gen = 0;
   std::string last_status_shown;
   int frames = 0;
   while (g_running.load()) {
+    if (app.restart_at_ms != 0 && static_cast<int32_t>(millis() - app.restart_at_ms) >= 0) {
+      std::printf("[Display] Restarting to apply new resolution...\n");
+      g_running.store(false);
+      break;
+    }
+    serviceSwipeDrag(app);
     if (app.folder_switch_pending) {
       app.folder_switch_pending = false;
       app.active_folder = app.pending_folder;
+      app.last_auto_cycle_ms = millis();
       buildScreen(app);
       last_status_shown.clear();
     } else if (app.rebuild_pending.exchange(false)) {
+      app.dashboard_pages.clear();
       ui_theme::set(app.theme_mode.load());
       buildScreen(app);
       last_status_shown.clear();
     }
 
+    networkManager.setMqttConnectedForLinux(bridge.isConnected() && !bridge.isPairMode());
     const uint32_t connect_gen = bridge.connectGeneration();
     if (connect_gen != last_connect_gen && bridge.isConnected()) {
       last_connect_gen = connect_gen;
@@ -878,6 +1652,12 @@ int main(int argc, char** argv) {
     const std::string hist_resp_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/history/response";
     bridge.drainInbound([&](const InboundBridgeMessage& msg) {
       if (pairing.handleInboundMessage(msg.topic, msg.payload, bridge)) {
+        return;
+      }
+      if (panel_messages::handleMqttMessage(
+              msg.topic.c_str(),
+              reinterpret_cast<const uint8_t*>(msg.payload.data()),
+              msg.payload.size())) {
         return;
       }
       if (msg.topic == hist_resp_topic) {
@@ -973,6 +1753,14 @@ int main(int argc, char** argv) {
     device_control::process(4);
     process_camera_popup();
     calendar_store::process(4);
+    audio_out::service();
+    voice_timers::checkExpired();
+    timer_tile::refresh();
+    message_settings::service();
+    message_banner::service();
+    refreshNotifyBell(app);
+    serviceScreensaverAndSleep(app);
+    serviceDashboardAutoCycle(app, cfg);
 
     if (app.status_label) {
       std::string banner;

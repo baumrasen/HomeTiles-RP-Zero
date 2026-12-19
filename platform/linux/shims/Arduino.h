@@ -419,3 +419,7 @@ class LinuxEspClass {
 };
 
 extern LinuxEspClass ESP;
+
+inline bool isDigit(int c) {
+  return std::isdigit(static_cast<unsigned char>(c)) != 0;
+}

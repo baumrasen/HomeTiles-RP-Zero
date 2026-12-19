@@ -319,8 +319,9 @@ lv_obj_t* render_sensor_tile(lv_obj_t* parent, int col, int row, const Tile& til
   // 0 the value, 1 the gauge, 2 the graph, then the looks (sensor_look.h).
   const uint8_t display_mode = tile.span_h == 0.5f ? 0 : tile.sensor_display_mode;
   const bool gauge_enabled = (display_mode == 1);
-  const bool graph_enabled = (display_mode == 2);
+  const bool graph_enabled = sensor_look::has_graph(display_mode);
   const bool look_enabled = sensor_look::is_look(display_mode);
+  const bool combined_bar_graph = (display_mode == sensor_look::kLevelUpGraph);
   // The bounds with their decimals (gauge_range.h, issue #83).
   float gauge_min = sensor_gauge::value(tile.sensor_gauge_min, tile.sensor_gauge_decimals);
   float gauge_max = sensor_gauge::value(tile.sensor_gauge_max, tile.sensor_gauge_decimals);
@@ -457,8 +458,21 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
   lv_obj_t* chart = nullptr;
   lv_chart_series_t* series = nullptr;
   lv_obj_t* v = nullptr;
+  const lv_area_t full_body_box = (graph_enabled || look_enabled) ? sensor_graph_box(tile) : lv_area_t{};
+  lv_area_t graph_box = full_body_box;
+  lv_area_t look_box = full_body_box;
+  if (combined_bar_graph) {
+    const int32_t total_w = lv_area_get_width(&full_body_box);
+    const int32_t gap = tile_layout::scale(10);
+    const int32_t min_bar = tile_layout::scale(28);
+    const int32_t max_bar = tile_layout::scale(72);
+    const int32_t bar_w = std::clamp(static_cast<int32_t>(total_w * 28 / 100), min_bar,
+                                     std::max(min_bar, std::min(max_bar, total_w / 2)));
+    look_box.x2 = look_box.x1 + bar_w - 1;
+    graph_box.x1 = std::min(full_body_box.x2, look_box.x2 + 1 + gap);
+  }
   if (graph_enabled) {
-    const lv_area_t box = sensor_graph_box(tile);
+    const lv_area_t& box = graph_box;
     // The frame: a resting surface (the area's color, see
     // sensor_graph_area_cb) with the Switch bar's radius that never fills
     // itself; the graph's masks take its bottom corners, the top stays open.
@@ -522,7 +536,7 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
     if (icon_lbl) {
       lv_obj_align(icon_lbl, LV_ALIGN_TOP_LEFT, tile_layout::scale_480(-8), tile_layout::scale_480(-8));
     }
-    const tile_header::Header header = tile_header::create(card, tile, false, box.y1);
+    const tile_header::Header header = tile_header::create(card, tile, false, full_body_box.y1);
     title_label = header.title;
     v = header.state;
   }
@@ -534,34 +548,36 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
   // arc's inside).
   lv_obj_t* look = nullptr;
   if (look_enabled) {
-    const lv_area_t box = sensor_graph_box(tile);
+    const lv_area_t& box = look_box;
     look = sensor_look_view::create(card, tile, icon_lbl, box, gauge_min, gauge_max);
-    if (sensor_look::value_inside(display_mode)) {
-      if (tile.title.length()) title_label = tile_header::corner_title(card, tile, tile.title.c_str());
-      const lv_font_t* standard = tile.span_h > 1 ? tile_layout::content_font_24() : tile_layout::content_font_20();
-      const lv_font_t* font = tile_layout::value_font_for_choice(tile.sensor_value_font, standard);
-      v = lv_label_create(card);
-      if (v) {
-        const int card_w = tile_geometry::extent(tile.col, std::max(1.0f, tile.span_w), GRID_CELL_W, GRID_GAP);
-        set_label_style(v, lv_color_hex(ui_theme::text()), font);
-        lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
-        lv_obj_set_width(v, card_w);
-        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_text(v, "--");
-        lv_obj_clear_flag(v, LV_OBJ_FLAG_CLICKABLE);
-        // The lab places the value's em box (line height 1); the label's
-        // line is Inter's ascent plus descent, 1.211 em.
-        const int32_t line_h = lv_font_get_line_height(font);
-        const int32_t size = (line_h * 1000 + 605) / 1211;
-        // A chosen size keeps the standard size's centre (sensor_look::value_top).
-        const int32_t standard_size = (lv_font_get_line_height(standard) * 1000 + 605) / 1211;
-        const int32_t top = look ? sensor_look_view::value_top(look, size, standard_size) : 0;
-        lv_obj_set_pos(v, -lv_obj_get_style_pad_left(card, LV_PART_MAIN), top - (line_h - size) / 2);
+    if (!graph_enabled) {
+      if (sensor_look::value_inside(display_mode)) {
+        if (tile.title.length()) title_label = tile_header::corner_title(card, tile, tile.title.c_str());
+        const lv_font_t* standard = tile.span_h > 1 ? tile_layout::content_font_24() : tile_layout::content_font_20();
+        const lv_font_t* font = tile_layout::value_font_for_choice(tile.sensor_value_font, standard);
+        v = lv_label_create(card);
+        if (v) {
+          const int card_w = tile_geometry::extent(tile.col, std::max(1.0f, tile.span_w), GRID_CELL_W, GRID_GAP);
+          set_label_style(v, lv_color_hex(ui_theme::text()), font);
+          lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+          lv_obj_set_width(v, card_w);
+          lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_CENTER, 0);
+          lv_label_set_text(v, "--");
+          lv_obj_clear_flag(v, LV_OBJ_FLAG_CLICKABLE);
+          // The lab places the value's em box (line height 1); the label's
+          // line is Inter's ascent plus descent, 1.211 em.
+          const int32_t line_h = lv_font_get_line_height(font);
+          const int32_t size = (line_h * 1000 + 605) / 1211;
+          // A chosen size keeps the standard size's centre (sensor_look::value_top).
+          const int32_t standard_size = (lv_font_get_line_height(standard) * 1000 + 605) / 1211;
+          const int32_t top = look ? sensor_look_view::value_top(look, size, standard_size) : 0;
+          lv_obj_set_pos(v, -lv_obj_get_style_pad_left(card, LV_PART_MAIN), top - (line_h - size) / 2);
+        }
+      } else {
+        const tile_header::Header header = tile_header::create(card, tile, false, full_body_box.y1);
+        title_label = header.title;
+        v = header.state;
       }
-    } else {
-      const tile_header::Header header = tile_header::create(card, tile, false, box.y1);
-      title_label = header.title;
-      v = header.state;
     }
   }
 

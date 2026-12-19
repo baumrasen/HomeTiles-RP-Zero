@@ -485,9 +485,9 @@
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });
     }
-    // Buffer tank: charge level and 3..4 temperature sensors (types/buffer_tank).
+    // Buffer tank: charge level, 3..4 temperature sensors, and value font size (types/buffer_tank).
     for (const field of ['buffer_level_entity', 'buffer_temp1_entity', 'buffer_temp2_entity',
-                         'buffer_temp3_entity', 'buffer_temp4_entity']) {
+                         'buffer_temp3_entity', 'buffer_temp4_entity', 'buffer_tank_value_font']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });

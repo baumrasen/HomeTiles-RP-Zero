@@ -213,6 +213,18 @@ bool loadConfigFile(const std::string& path, RuntimeConfig& cfg) {
       parseBool(val, cfg.touch_invert_x);
     } else if (key == "touch_invert_y") {
       parseBool(val, cfg.touch_invert_y);
+    } else if (key == "auto_cycle_sec") {
+      const int sec = std::atoi(val.c_str());
+      if (sec <= 0) {
+        cfg.auto_cycle_sec = 0;
+      } else {
+        cfg.auto_cycle_sec = static_cast<uint16_t>(std::clamp(sec, 5, 3600));
+      }
+    } else if (key == "auto_cycle_pause_sec") {
+      const int sec = std::atoi(val.c_str());
+      cfg.auto_cycle_pause_sec = static_cast<uint16_t>(std::clamp(sec, 0, 3600));
+    } else if (key == "auto_cycle_pages") {
+      cfg.auto_cycle_pages = val;
     }
   }
   return true;
@@ -245,6 +257,9 @@ bool saveConfigFile(const std::string& path, const RuntimeConfig& cfg) {
   out << "touch_swap_xy=" << (cfg.touch_swap_xy ? "1" : "0") << "\n";
   out << "touch_invert_x=" << (cfg.touch_invert_x ? "1" : "0") << "\n";
   out << "touch_invert_y=" << (cfg.touch_invert_y ? "1" : "0") << "\n";
+  out << "auto_cycle_sec=" << cfg.auto_cycle_sec << "\n";
+  out << "auto_cycle_pause_sec=" << cfg.auto_cycle_pause_sec << "\n";
+  out << "auto_cycle_pages=" << cfg.auto_cycle_pages << "\n";
   return out.good();
 }
 
@@ -381,6 +396,18 @@ void printUsage(const char* argv0) {
       "  --smoke-test                   Render 5 frames and exit (for automated tests)\n"
       "  -h, --help                     Show this help\n",
       argv0 ? argv0 : "hometiles-linux");
+}
+
+namespace {
+const RuntimeConfig* g_active_runtime_cfg = nullptr;
+}  // namespace
+
+void setActiveRuntimeConfig(const RuntimeConfig* cfg) {
+  g_active_runtime_cfg = cfg;
+}
+
+const RuntimeConfig* activeRuntimeConfig() {
+  return g_active_runtime_cfg;
 }
 
 }  // namespace hometiles_linux

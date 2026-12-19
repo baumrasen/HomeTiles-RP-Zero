@@ -11,7 +11,7 @@
 
   function isSensorLookMode(mode) {
     const m = Number(mode);
-    return m >= 3 && m <= 14;
+    return m >= 3 && m <= 15;
   }
 
   function sensorLookValueInside(mode) {
@@ -278,7 +278,7 @@
     const value = sensorLookShownValue(el);
     const fraction = Number.isFinite(value) ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
     // A color bar colors every place of stripes, arcs and rings.
-    const bar = mode >= 5 ? sensorLookBar(el.dataset.lookRecord) : null;
+    const bar = (mode >= 5 && mode <= 14) ? sensorLookBar(el.dataset.lookRecord) : null;
     const tones = typeof el.sensorLookTones === 'function' ? el.sensorLookTones : null;
     const colorOf = (lit, place) => {
       if (bar && tones && typeof iconColorBarColor === 'function') {
@@ -290,6 +290,30 @@
     };
     let body = '';
     if (mode === 3 || mode === 4) body = sensorLookLevel(box, end, fraction, mode === 4, colorOf);
+    else if (mode === 15) {
+      const gap = 10;
+      const barW = Math.max(28, Math.min(72, Math.min(box.w * 0.5, Math.round(box.w * 0.28))));
+      const barBox = {w: barW, h: box.h, r: Math.max(0, Math.min(box.r, barW / 2, box.h / 2))};
+      const gx = barW + gap;
+      const gw = Math.max(12, box.w - gx);
+      const gr = Math.max(0, Math.min(box.r, gw / 2, box.h / 2));
+      const gClip = 'slg' + (++sensorLookClipSeq);
+      const pts = [0.58, 0.55, 0.52, 0.60, 0.66, 0.62, 0.54, 0.48, 0.45];
+      const linePts = pts.map((p, i) => {
+        const px = gx + (gw * i) / (pts.length - 1);
+        const py = box.h * (1 - p);
+        return `${sensorLookNum(px)},${sensorLookNum(py)}`;
+      });
+      const areaD = `M ${sensorLookNum(gx)} ${sensorLookNum(box.h)} L ${linePts.join(' L ')} L ${sensorLookNum(gx + gw)} ${sensorLookNum(box.h)} Z`;
+      const lineD = `M ${linePts.join(' L ')}`;
+      body = sensorLookLevel(barBox, end, fraction, true, colorOf) +
+        `<defs><clipPath id="${gClip}"><rect x="${sensorLookNum(gx)}" y="0" width="${sensorLookNum(gw)}" height="${sensorLookNum(box.h)}" rx="${sensorLookNum(gr)}"/></clipPath></defs>` +
+        `<rect x="${sensorLookNum(gx)}" y="0" width="${sensorLookNum(gw)}" height="${sensorLookNum(box.h)}" rx="${sensorLookNum(gr)}" fill="${colorOf(false, 0.5)}"/>` +
+        `<g clip-path="url(#${gClip})">` +
+          `<path d="${areaD}" fill="${colorOf(true, fraction)}" fill-opacity="0.22"/>` +
+          `<path d="${lineD}" fill="none" stroke="${colorOf(true, fraction)}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</g>`;
+    }
     else if (mode === 5 || mode === 6) body = sensorLookStripes(box, m, fraction, mode === 6, colorOf);
     const arc = sensorLookArc(mode, box, m);
     const closed = mode >= 11;

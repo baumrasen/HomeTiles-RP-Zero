@@ -33,16 +33,18 @@ enum Mode : uint8_t {
   kTickRing = 12,      // lab GS: closed ring of stripes, value in it
   kRingHead = 13,      // closed ring, value in the head (user 2026-10-28)
   kTickRingHead = 14,  // closed ring of stripes, value in the head
+  kLevelUpGraph = 15,  // vertical level bar (left) + 24h history graph (right)
 };
-inline constexpr uint8_t kLastMode = kTickRingHead;
+inline constexpr uint8_t kLastMode = kLevelUpGraph;
 
 inline bool is_look(uint8_t mode) { return mode >= kLevelSide && mode <= kLastMode; }
+inline bool has_graph(uint8_t mode) { return mode == kGraph || mode == kLevelUpGraph; }
 // The value sits in the arc or ring; the head shows the title alone,
 // right-aligned (lab: "nur Titel oben rechtsbündig").
 inline bool value_inside(uint8_t mode) {
   return mode == kArcValue || mode == kTickArcValue || mode == kRing || mode == kTickRing;
 }
-inline bool is_level(uint8_t mode) { return mode == kLevelSide || mode == kLevelUp; }
+inline bool is_level(uint8_t mode) { return mode == kLevelSide || mode == kLevelUp || mode == kLevelUpGraph; }
 inline bool is_stripes(uint8_t mode) { return mode == kStripes || mode == kStripesUp; }
 inline bool is_arc(uint8_t mode) { return mode == kArc || mode == kArcValue; }
 inline bool is_tick_arc(uint8_t mode) { return mode == kTickArc || mode == kTickArcValue; }
@@ -610,7 +612,8 @@ template <typename Emit>
 inline void emit_look(const Spec& spec, Emit&& emit) {
   switch (spec.mode) {
     case kLevelSide: emit_level(spec, false, emit); break;
-    case kLevelUp: emit_level(spec, true, emit); break;
+    case kLevelUp:
+    case kLevelUpGraph: emit_level(spec, true, emit); break;
     case kStripes: emit_stripes(spec, false, emit); break;
     case kStripesUp: emit_stripes(spec, true, emit); break;
     case kArc:

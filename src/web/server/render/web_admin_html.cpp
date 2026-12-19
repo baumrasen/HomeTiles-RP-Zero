@@ -1,6 +1,7 @@
 #include "src/types/value/value_control.h"
 #include "src/web/server/web_admin.h"
 #if defined(DEVICE_LINUX_RPZ)
+#include "platform/linux/runtime_config.h"
 #include "platform/linux/weather_icon_packs.h"
 #endif
 #include "src/web/server/web_admin_utils.h"
@@ -2062,9 +2063,11 @@ static void appendSettingsTabHtml(String& html, const DeviceConfig& cfg,
 <nav class="settings-nav" aria-label=")html";
   appendHtmlEscaped(html, tr.tile_type_settings);
   html += R"html(">)html";
+#if !defined(DEVICE_LINUX_RPZ)
   appendSettingsNavItem(html, "network", "#42A5F5",
                         !connected ? "wifi-off" : on_wifi ? "wifi" : "ethernet", network_title,
                         connected ? network_name : String(tr.settings_not_connected));
+#endif
   appendSettingsNavItem(html, "locale", "#AB47BC", "translate", tr.admin_settings_language,
                         String(i18n::locale(cfg.language).native_name) + " \xC2\xB7 " + cfg.timezone);
   appendSettingsNavItem(html, "system", "#26A69A", "chip", "System", FW_VERSION);
@@ -2075,6 +2078,7 @@ static void appendSettingsTabHtml(String& html, const DeviceConfig& cfg,
   // Where the sounds play, on every board (audio_out.h): the short line
   // names the speakers.
   appendSettingsNavItem(html, "audio", "#5C6BC0", "volume-high", tr.audio_title, audio_out::summary(tr));
+#if !defined(DEVICE_LINUX_RPZ)
   appendSettingsNavItem(html, "io", "#FF8A65", "electric-switch", tr.admin_io,
                         String(tr.tile_type_switch) + " \xC2\xB7 " + tr.admin_io_temperature);
   if (camera) {
@@ -2083,6 +2087,10 @@ static void appendSettingsTabHtml(String& html, const DeviceConfig& cfg,
   }
   appendSettingsNavItem(html, "files", "#78909C", "folder-open", tr.file_manager_title,
                         String(tr.admin_export) + " \xC2\xB7 " + tr.admin_import + " \xC2\xB7 microSD");
+#else
+  appendSettingsNavItem(html, "files", "#78909C", "folder-open", tr.file_manager_title,
+                        String(tr.admin_export) + " \xC2\xB7 " + tr.admin_import);
+#endif
   appendSettingsNavItem(html, "diagnostics", "#9E9E9E", "stethoscope", tr.admin_settings_screenshot, "");
   html += R"html(
 </nav>
@@ -2323,7 +2331,9 @@ data-dhcp-note=")html";
 <div class="settings-state-sub">)html";
   appendHtmlEscaped(html, Device::displayName());
   html += R"html(</div>
-</div>
+</div>)html";
+#if !defined(DEVICE_LINUX_RPZ)
+  html += R"html(
 <button class="btn btn-go settings-row-btn" type="button" id="ota_github_btn" onclick="checkOrInstallGithubFirmware()"><i class="mdi mdi-magnify"></i> )html";
   html += tr.system_check_updates_btn;
   html += R"html(</button>
@@ -2356,6 +2366,131 @@ data-dhcp-note=")html";
   html += R"html(</div>
 </div>
 )html";
+#else
+  html += R"html(
+</div>
+</div>
+)html";
+#endif
+#if defined(DEVICE_LINUX_RPZ)
+  {
+    const auto* rcfg = hometiles_linux::activeRuntimeConfig();
+    const char* req_mode = rcfg ? hometiles_linux::renderModeName(rcfg->requested_mode) : "auto";
+    const int cur_w = grid_layout::screen_w();
+    const int cur_h = grid_layout::screen_h();
+    html += R"html(
+<div class="settings-section" id="linux_display_section">
+<div class="section-title">)html";
+    appendHtmlEscaped(html, tr.display_label);
+    html += R"html(</div>
+<div class="settings-grid">
+<div>
+<label for="linux_display_resolution">Display (720p / 1080p)</label>
+<select id="linux_display_resolution" name="linux_display_resolution" onchange="(function(sel){var st=document.getElementById('linux_res_status');if(st)st.textContent='...';fetch('/api/display/resolution',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'resolution='+encodeURIComponent(sel.value)}).then(function(r){return r.json();}).then(function(d){if(d&&d.ok){if(st)st.textContent='OK ('+d.effective+')';setTimeout(function(){location.reload();},3500);}else if(st){st.textContent='Error';}}).catch(function(){if(st)st.textContent='Error';});})(this)">
+<option value="auto")html";
+    if (strcmp(req_mode, "auto") == 0) html += " selected";
+    html += R"html(>Auto (Smart Default)</option>
+<option value="1080p")html";
+    if (strcmp(req_mode, "1080p") == 0) html += " selected";
+    html += R"html(>1080p (1920x1080, 7x4)</option>
+<option value="720p")html";
+    if (strcmp(req_mode, "720p") == 0) html += " selected";
+    html += R"html(>720p (1280x720, 5x3)</option>
+</select>
+</div>
+</div>
+<div id="linux_res_status" class="settings-note">)html";
+    html += String(cur_w) + "x" + String(cur_h);
+    html += R"html(</div>
+</div>
+)html";
+
+    // Dashboard Auto-Cycle (Linux): interval, touch pause, and per-dashboard selection.
+    const uint16_t ac_sec = rcfg ? rcfg->auto_cycle_sec : 0;
+    const uint16_t ac_pause = rcfg ? rcfg->auto_cycle_pause_sec : 60;
+    const std::string ac_pages = rcfg ? rcfg->auto_cycle_pages : std::string();
+    auto isPageChecked = [&](uint16_t fid) -> bool {
+      if (ac_pages.empty()) return true;
+      const std::string target = std::to_string(fid);
+      size_t p = 0;
+      while (p < ac_pages.size()) {
+        size_t c = ac_pages.find(',', p);
+        if (c == std::string::npos) c = ac_pages.size();
+        if (ac_pages.substr(p, c - p) == target) return true;
+        p = c + 1;
+      }
+      return false;
+    };
+    html += R"html(
+<div class="settings-section" id="linux_autocycle_section">
+<div class="section-title">Dashboard Auto-Cycle</div>
+<div class="settings-grid">
+<div>
+<label for="linux_autocycle_sec">Interval (s, 0 = Off)</label>
+<input type="number" id="linux_autocycle_sec" min="0" max="3600" step="5" value=")html";
+    html += String(ac_sec);
+    html += R"html(" onchange="window.__saveLinuxAutoCycle&&window.__saveLinuxAutoCycle()">
+</div>
+<div>
+<label for="linux_autocycle_pause">Touch Pause (s)</label>
+<input type="number" id="linux_autocycle_pause" min="0" max="3600" step="5" value=")html";
+    html += String(ac_pause);
+    html += R"html(" onchange="window.__saveLinuxAutoCycle&&window.__saveLinuxAutoCycle()">
+</div>
+</div>
+<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:10px 16px;" id="linux_autocycle_pages">
+)html";
+    const auto folders = tileConfig.getFolders();
+    for (const auto& f : folders) {
+      html += R"html(<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;"><input type="checkbox" class="linux-ac-page" value=")html";
+      html += String(f.id);
+      html += "\"";
+      if (isPageChecked(f.id)) html += " checked";
+      html += R"html( onchange="window.__saveLinuxAutoCycle&&window.__saveLinuxAutoCycle()"><span>)html";
+      if (f.id == 0) {
+        html += "Home";
+      } else if (f.name[0] != '\0') {
+        appendHtmlEscaped(html, f.name);
+      } else {
+        html += "Folder " + String(f.id);
+      }
+      html += R"html(</span></label>)html";
+    }
+    html += R"html(
+</div>
+<div id="linux_autocycle_status" class="settings-note">)html";
+    html += (ac_sec >= 5) ? (String(ac_sec) + "s / Pause " + String(ac_pause) + "s") : String(tr.notify_card_off);
+    html += R"html(</div>
+<script>
+window.__saveLinuxAutoCycle=function(){
+  var secEl=document.getElementById('linux_autocycle_sec');
+  var pauseEl=document.getElementById('linux_autocycle_pause');
+  var st=document.getElementById('linux_autocycle_status');
+  var cbs=document.querySelectorAll('#linux_autocycle_pages input.linux-ac-page');
+  var checked=[], allChecked=true;
+  cbs.forEach(function(cb){if(cb.checked){checked.push(cb.value);}else{allChecked=false;}});
+  var pages=allChecked?'':checked.join(',');
+  var sec=secEl?parseInt(secEl.value||'0',10):0;
+  var pause=pauseEl?parseInt(pauseEl.value||'60',10):60;
+  if(st)st.textContent='...';
+  fetch('/api/display/autocycle',{
+    method:'POST',
+    headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:'interval_sec='+encodeURIComponent(sec)+'&pause_sec='+encodeURIComponent(pause)+'&pages='+encodeURIComponent(pages)
+  }).then(function(r){return r.json();}).then(function(d){
+    if(d&&d.ok){
+      if(secEl)secEl.value=String(d.interval_sec);
+      if(pauseEl)pauseEl.value=String(d.pause_sec);
+      if(st)st.textContent=d.interval_sec>=5?(d.interval_sec+'s / Pause '+d.pause_sec+'s'):'Off';
+    }else if(st){st.textContent='Error';}
+  }).catch(function(){if(st)st.textContent='Error';});
+};
+</script>
+</div>
+)html";
+  }
+#endif
+#if !defined(DEVICE_LINUX_RPZ)
   // The Icons card (src/web/admin/firmware/icon-file.js): the icon file is
   // there (all icons) or missing (the built-in ones, its download link and
   // "Update" for the panel to fetch it now); below it the file by hand.
@@ -2421,6 +2556,7 @@ data-dhcp-note=")html";
 </div>
 )html";
   }
+#endif
   // The rain radar's emergency address: for the whole Bridge, so not at a tile
   // (types/camera/admin.js saves it as it changes).
   html += R"html(
@@ -2841,18 +2977,23 @@ autocomplete="new-password" value=")html";
 <div class="settings-actions">
 <button class="btn" type="button" onclick="createScreenshotAndDownload()">)html";
   html += tr.screenshot_create_download;
-  html += R"html(</button>
+  html += R"html(</button>)html";
+#if !defined(DEVICE_LINUX_RPZ)
+  html += R"html(
 <button class="btn btn-secondary" type="button" onclick="downloadCrashLog()">)html";
   html += tr.crash_log_download;
   html += R"html(</button>
 <button class="btn btn-secondary" type="button" onclick="window.open('/api/sd-diagnostics?ts=' + Date.now(), '_blank')">)html";
   html += tr.sd_diagnostics_open;
-  html += R"html(</button>
+  html += R"html(</button>)html";
+#endif
+  html += R"html(
 </div>
 <div class="settings-note">)html";
   html += tr.screenshot_saved_note;
   html += R"html(</div>)html";
 
+#if !defined(DEVICE_LINUX_RPZ)
   // Offer the core dump only when its partition contains one. The panic
   // handler writes it automatically; see src/core/diagnostics/crash_log.h.
   // The separate crashlog.txt download above reads LittleFS, whereas the file
@@ -2882,6 +3023,7 @@ autocomplete="new-password" value=")html";
     html += tr.coredump_decode_note;
     html += R"html(</div>)html";
   }
+#endif
 
   html += R"html(
 </div>

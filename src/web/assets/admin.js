@@ -141,7 +141,6 @@ function t(key) {
     return formatLocalizedNumber(Number(normalized), fraction, false);
   }
 
-
   let normalTileBordersSaveSequence = 0;
   function applyNormalTileBordersPreview(enabled) {
     document.querySelectorAll('.normal-tile-border-toggle').forEach(input => {
@@ -484,7 +483,6 @@ async function saveGestureEdge(select) {
     showNotification(t('networkErrorSave'), false);
   }
 }
-
   let tabSwitchSequence = 0;
 
   function folderIdFromAdminTabName(tabName) {
@@ -649,7 +647,6 @@ async function saveGestureEdge(select) {
     }
   }
 
-
   function toggleStaticIpFields(checkboxId, fieldsId, noteId) {
     const checkbox = document.getElementById(checkboxId);
     const fields = document.getElementById(fieldsId);
@@ -677,7 +674,6 @@ async function saveGestureEdge(select) {
     const useEthernet = mode.value === 'ethernet';
     wifi.classList.toggle('is-hidden', useEthernet);
   }
-
   // Settings tab: a list of pages like the panel's Settings (WLAN,
   // Lokalisierung, System, then I/O, camera, files and diagnostics). One page
   // shows at a time; the footer under the list and the page carries that
@@ -759,7 +755,6 @@ async function saveGestureEdge(select) {
     showSettingsPage(page);
     window.addEventListener('resize', perFrame(updateSettingsScrollbarWidth));
   }
-
 
   const SETTINGS_ACCESS_PREFIX = 'folder0_';
   const HIDDEN_SETTINGS_TILE_INDEX = -2;
@@ -1265,7 +1260,6 @@ async function saveGestureEdge(select) {
       }
     });
   }
-
   // Optional Web Admin password section (Settings tab). The password never
   // leaves the browser: auth.js derives a PBKDF2-HMAC-SHA256 key and the
   // panel stores only salt, iteration count and key.
@@ -1335,7 +1329,6 @@ async function saveGestureEdge(select) {
     });
   }
 
-
   function togglePasswordVisibility(inputId, buttonEl) {
     const input = document.getElementById(inputId);
     if (!input || !buttonEl) return;
@@ -1372,7 +1365,6 @@ async function saveGestureEdge(select) {
       showNotification(err?.message || t('screenshotFailed'), false);
     }
   }
-
   // Built-in camera opt-in (only rendered on the exact camera profile). The
   // server provides every visible text as data attributes on the status line;
   // this code only selects between them. A ready sensor adds its model name
@@ -1780,7 +1772,6 @@ async function saveGestureEdge(select) {
     const note = document.getElementById('local_camera_status');
     if (note && note.dataset.state === 'probing') refreshLocalCameraStatus();
   });
-
   // Settings page "Notifications": where the panel's messages come from, its
   // own rules, their sound and how they ask for attention. The server renders
   // every field and label; this code fills in /api/notifications, saves each
@@ -2480,7 +2471,6 @@ async function saveGestureEdge(select) {
       if (!document.hidden) loadNotifications();
     }, NOTIFY_POLL_MS);
   }
-
   // Settings page "Audio" (audio_out.h, user 2026-12-12): one list of
   // speakers, each with its volume, four switches (message and timer sounds,
   // the wake word's sound, Assist's answer, lowering; user 2026-12-13),
@@ -2865,7 +2855,6 @@ async function saveGestureEdge(select) {
     // when its list has had time to arrive.
     setTimeout(loadAudio, 1500);
   }
-
 
   let fileManagerLoaded = false;
   const fileManagerState = { fs: 'sd', path: '/', selected: null, sdAvailable: null };
@@ -3425,7 +3414,6 @@ async function saveGestureEdge(select) {
     }
   }
 
-
   let githubFirmwareUpdateTag = '';
 
   function formatGithubFirmwareText(key, tag) {
@@ -3724,7 +3712,6 @@ async function saveGestureEdge(select) {
 
   // Tile Editor State
 
-
   // The System page's Icons card: "Update" lets the panel download its icon
   // file now; the file row uploads one chosen by hand. Both restart the panel,
   // the page reloads once it answers again.
@@ -3828,7 +3815,6 @@ async function saveGestureEdge(select) {
     xhr.onerror = () => fail();
     xhr.send(file);
   }
-
   const tileTabs = [];
   const folderByTab = {};
   const tabByFolder = {};
@@ -4023,7 +4009,6 @@ async function saveGestureEdge(select) {
     return '<span class="tile-title-lines">' + normalizeTileTitle(value).split('\n')
       .map(line => '<span class="tile-title-line">' + escapeHtml(line) + '</span>').join('') + '</span>';
   }
-
   // Preview text sits on its LVGL baseline. LVGL draws the baseline base_line
   // above the bottom of a label's line box; the browser puts it where the
   // font's rounded ascent and descent and the half-leading put it, which
@@ -4096,7 +4081,6 @@ async function saveGestureEdge(select) {
     // Browser zoom changes the device pixel ratio and with it the rounding.
     window.addEventListener('resize', perFrame(calibrate));
   }
-
 
   function getTileTypeMeta(typeValue) {
     const key = String(typeValue ?? '0');
@@ -4174,7 +4158,6 @@ async function saveGestureEdge(select) {
       .then(() => refreshEntityPickers(tab))
       .catch(() => {});
   }
-
   // Shared entity picker of every tile field that names a Home Assistant
   // entity, like Home Assistant's own picker: icon, name, area and device, and
   // type, with a search. The server renders `<input type="hidden"
@@ -5039,7 +5022,6 @@ async function saveGestureEdge(select) {
       }
     }).observe(document.body, { childList: true, subtree: true });
   });
-
   // The fixed head of the tile settings: Title and Icon side by side under
   // the heading with Type (web_admin_html.cpp). The title has at most two
   // lines like every tile title; the icon picker keeps the icon name in the
@@ -5567,7 +5549,6 @@ async function saveGestureEdge(select) {
     }).observe(document.body, { childList: true, subtree: true });
   });
 
-
   // The icon block of the common fields only holds Weather's colored icons
   // option: every circle shows, in its icon's color (user 2026-10-11: no
   // circle options per tile). Stored per-tile disc values of older tiles are
@@ -5814,7 +5795,6 @@ async function saveGestureEdge(select) {
     delete queuedSaveByTile[saveKey];
     saveTile(tab, queued.silent, index);
   }
-
   // Per-tile icon colors for the Sensor family (Sensor, Number, Select,
   // Date/Time), Binary sensor and Energy: a fixed icon color, a color bar for
   // numeric states ("Icon color by value") and up to six state colors for
@@ -7258,7 +7238,6 @@ async function saveGestureEdge(select) {
   document.addEventListener('pointerup', endIconColorDrag);
   document.addEventListener('pointercancel', endIconColorDrag);
 
-
   function getTileResizeHandlesHtml(typeValue) {
     if (String(typeValue || '0') === '0') return '';
     return '' +
@@ -7596,7 +7575,6 @@ async function saveGestureEdge(select) {
     scheduleFolderTabPrefetch(FOLDER_TAB_PREFETCH_STEP_MS);
   }
 
-
   // Folder tab markup is kept in localStorage, so a second browser tab or a
   // new window opens folders without asking the device again. The namespace
   // carries the per-boot token, so nothing survives a reboot or OTA; the tile
@@ -7867,7 +7845,6 @@ async function saveGestureEdge(select) {
     const targetId = Number(tile?.navigate_target ?? tileEl.dataset.navigateTarget);
     switchToFolderId(targetId);
   }
-
   // The shown grid (grid_layout.h): with a bar layout the panel shows fewer,
   // larger cells. New places, moves and sizes stay inside it. A tile without
   // a place in the active layout (layout_hidden, tile_layouts.h) is not shown
@@ -8560,7 +8537,6 @@ async function saveGestureEdge(select) {
     }
   }
 
-
   function persistDrafts() { try { localStorage.setItem('tileDrafts', JSON.stringify(drafts)); } catch (e) {} }
   function loadDraftsFromStorage() {
     try {
@@ -8640,7 +8616,6 @@ async function saveGestureEdge(select) {
     updateTilePreview(tab);
     return true;
   }
-
 
   let tileClipboard = null;
   function persistTileClipboard() { try { localStorage.setItem('tileClipboard', JSON.stringify(tileClipboard)); } catch (e) {} }
@@ -8742,7 +8717,6 @@ async function saveGestureEdge(select) {
     scheduleAutoSave(tab);
     showNotification(t('tilePasted'));
   }
-
 
   // Every pick in the editor (a tile, the parked Settings tile, a free page
   // field): a tab switch that waited for its grid keeps one made meanwhile.
@@ -9230,9 +9204,9 @@ async function saveGestureEdge(select) {
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });
     }
-    // Buffer tank: charge level and 3..4 temperature sensors (types/buffer_tank).
+    // Buffer tank: charge level, 3..4 temperature sensors, and value font size (types/buffer_tank).
     for (const field of ['buffer_level_entity', 'buffer_temp1_entity', 'buffer_temp2_entity',
-                         'buffer_temp3_entity', 'buffer_temp4_entity']) {
+                         'buffer_temp3_entity', 'buffer_temp4_entity', 'buffer_tank_value_font']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });
@@ -9363,7 +9337,6 @@ async function saveGestureEdge(select) {
     }
   }
 
-
   // The settings panel's tabs (web_admin_html.cpp): "Tile" shows the selected
   // tile's settings, "Head bar" Home's title, icon and the head's options
   // (bar layouts), "Global" the global tile settings; the screensaver page
@@ -9383,7 +9356,6 @@ async function saveGestureEdge(select) {
     }
     setSettingsPane(tab, pane);
   }
-
 
   // Tile Settings keep a clicked control where it is on screen. A choice that
   // hides fields below it (Tile color, Rules, Own/Other entity, bar mode, ...)
@@ -9450,7 +9422,6 @@ async function saveGestureEdge(select) {
   document.addEventListener('scroll', event => {
     if (event.target?.classList?.contains('tile-settings-body')) trimSettingsScrollSpacer(event.target);
   }, true);
-
 
   // globalThis.hometilesPreviewForcedSurface: the second pass of a preview
   // whose tint changed its surface (tile_surface::change), drawn from the
@@ -9894,6 +9865,7 @@ async function saveGestureEdge(select) {
       applyBufferTankPreview(tileElem, {
         sensor_entity: String(document.getElementById(prefix + '_buffer_level_entity')?.value || '').trim(),
         flow_entities: bufferTankRecordFromInputs(prefix),
+        sensor_value_font: Number(document.getElementById(prefix + '_buffer_tank_value_font')?.value || 0),
         span_w: tileSpan('span_w'),
         span_h: tileSpan('span_h'),
         title
@@ -9965,7 +9937,6 @@ async function saveGestureEdge(select) {
       try { updateTilePreview(tab); } finally { delete globalThis.hometilesPreviewForcedSurface; }
     }
   }
-
 
   function applyTileDataToEditor(index, tab, data) {
         if (!data || typeof data !== 'object') return;
@@ -10204,7 +10175,6 @@ async function saveGestureEdge(select) {
     const note = document.getElementById(tab + '_tile_size_note');
     if (note) note.hidden = !halfHeight;
   }
-
 
   let notificationTimer = null;
 
@@ -10511,7 +10481,6 @@ async function saveGestureEdge(select) {
         flushQueuedSave(tab, tileIndex);
       });
   }
-
 
   function downloadJsonFile(filename, content) {
     const blob = new Blob([content], { type: 'application/json' });
@@ -11665,6 +11634,7 @@ async function saveGestureEdge(select) {
       fd.append('buffer_level_entity', tile.sensor_entity || '');
       fd.append('sensor_entity', tile.sensor_entity || '');
       fd.append('flow_entities', tile.flow_entities || '');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
     } else if (safeType === MEDIA_TILE_TYPE) {
       fd.append('media_entity', tile.sensor_entity || tile.media_entity || '');
       fd.append('media_layout', Number(tile.sensor_display_mode) === 1 ? '1' : '0');
@@ -11751,7 +11721,6 @@ async function saveGestureEdge(select) {
     importStep();
     return data;
   }
-
 
   function rgbToHex(rgb) {
     const num = Number(rgb);
@@ -13034,7 +13003,6 @@ async function saveGestureEdge(select) {
     });
   }
 
-
   let dragSource = null;
   let dragPreview = null;
   let dragPlaceholder = null;
@@ -13347,7 +13315,6 @@ async function saveGestureEdge(select) {
     dragSource.appliedPreviewResult = previewResult;
   }
 
-
   function rectsOverlap(a, b) {
     if (!a || !b) return false;
     return !(a.col + a.span_w <= b.col ||
@@ -13560,7 +13527,6 @@ async function saveGestureEdge(select) {
       targetCol, targetRow,
       placeCols(tab), placeRows(tab), firstAllowedGridRow(tab), tiles.map(tile => tile?.type));
   }
-
 
   function clearDragPlaceholder() {
     if (dragPlaceholder && dragPlaceholder.parentNode) {
@@ -14452,7 +14418,6 @@ async function saveGestureEdge(select) {
     });
     return selectedIndex >= 0 ? selectedIndex : 0;
   }
-
   // Home's page fields and Settings field (head bar layouts, user 2026-10-13,
   // build/design-mockups/pages/felder-*.png): cells of Home's own grid,
   // exactly the tiles' size, in two columns beside a square or upright screen
@@ -15237,7 +15202,6 @@ async function saveGestureEdge(select) {
         baseLayouts: null, pageTarget: null};
     });
   }
-
   // The layout window ("Layout ändern", grid_layout.h / tile_layouts.h). It
   // holds the page's real tile grid and editor, laid out for the chosen
   // layout in one area for all three: the layout's screen and, beside it, its
@@ -16644,7 +16608,6 @@ async function saveGestureEdge(select) {
     if (event.key === 'Escape' && layoutWindow && mayLeaveLayout()) closeLayoutWindow();
   });
 
-
   let screensaverDraft = null;
   let screensaverLoaded = false;
   let screensaverLoading = false;
@@ -17343,7 +17306,6 @@ async function saveGestureEdge(select) {
     }));
   }
 
-
   let hardwareIoModel = null;
   let hardwareIoLoaded = false;
   let hardwareIoLoading = false;
@@ -17811,7 +17773,6 @@ async function saveGestureEdge(select) {
     }
   }
 
-
   document.addEventListener('DOMContentLoaded', () => {
     bindPreviewBaselines();
     toggleStaticNetworkFields();
@@ -17874,7 +17835,6 @@ async function saveGestureEdge(select) {
     scheduleFolderTabPrefetch();
   });
 
-
 function maybeFillTitleFromSensor(tab) {
     maybeFillTitleFromEntity(tab, '_sensor_entity');
   }
@@ -17921,7 +17881,6 @@ function maybeFillTitleFromSensor(tab) {
     const d = Math.max(0, Math.min(6, parseInt(decimals, 10) || 0));
     return formatLocalizedNumber(num, d, false);
   }
-
   // The Sensor tile's looks below its header (types/sensor/sensor_look.h,
   // gauge lab build/design-mockups/gauge-media/lab.html, 2026-10-28): the
   // panel's box, arc fit, shapes and value place, drawn as SVG in panel
@@ -17935,7 +17894,7 @@ function maybeFillTitleFromSensor(tab) {
 
   function isSensorLookMode(mode) {
     const m = Number(mode);
-    return m >= 3 && m <= 14;
+    return m >= 3 && m <= 15;
   }
 
   function sensorLookValueInside(mode) {
@@ -18202,7 +18161,7 @@ function maybeFillTitleFromSensor(tab) {
     const value = sensorLookShownValue(el);
     const fraction = Number.isFinite(value) ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
     // A color bar colors every place of stripes, arcs and rings.
-    const bar = mode >= 5 ? sensorLookBar(el.dataset.lookRecord) : null;
+    const bar = (mode >= 5 && mode <= 14) ? sensorLookBar(el.dataset.lookRecord) : null;
     const tones = typeof el.sensorLookTones === 'function' ? el.sensorLookTones : null;
     const colorOf = (lit, place) => {
       if (bar && tones && typeof iconColorBarColor === 'function') {
@@ -18214,6 +18173,30 @@ function maybeFillTitleFromSensor(tab) {
     };
     let body = '';
     if (mode === 3 || mode === 4) body = sensorLookLevel(box, end, fraction, mode === 4, colorOf);
+    else if (mode === 15) {
+      const gap = 10;
+      const barW = Math.max(28, Math.min(72, Math.min(box.w * 0.5, Math.round(box.w * 0.28))));
+      const barBox = {w: barW, h: box.h, r: Math.max(0, Math.min(box.r, barW / 2, box.h / 2))};
+      const gx = barW + gap;
+      const gw = Math.max(12, box.w - gx);
+      const gr = Math.max(0, Math.min(box.r, gw / 2, box.h / 2));
+      const gClip = 'slg' + (++sensorLookClipSeq);
+      const pts = [0.58, 0.55, 0.52, 0.60, 0.66, 0.62, 0.54, 0.48, 0.45];
+      const linePts = pts.map((p, i) => {
+        const px = gx + (gw * i) / (pts.length - 1);
+        const py = box.h * (1 - p);
+        return `${sensorLookNum(px)},${sensorLookNum(py)}`;
+      });
+      const areaD = `M ${sensorLookNum(gx)} ${sensorLookNum(box.h)} L ${linePts.join(' L ')} L ${sensorLookNum(gx + gw)} ${sensorLookNum(box.h)} Z`;
+      const lineD = `M ${linePts.join(' L ')}`;
+      body = sensorLookLevel(barBox, end, fraction, true, colorOf) +
+        `<defs><clipPath id="${gClip}"><rect x="${sensorLookNum(gx)}" y="0" width="${sensorLookNum(gw)}" height="${sensorLookNum(box.h)}" rx="${sensorLookNum(gr)}"/></clipPath></defs>` +
+        `<rect x="${sensorLookNum(gx)}" y="0" width="${sensorLookNum(gw)}" height="${sensorLookNum(box.h)}" rx="${sensorLookNum(gr)}" fill="${colorOf(false, 0.5)}"/>` +
+        `<g clip-path="url(#${gClip})">` +
+          `<path d="${areaD}" fill="${colorOf(true, fraction)}" fill-opacity="0.22"/>` +
+          `<path d="${lineD}" fill="none" stroke="${colorOf(true, fraction)}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</g>`;
+    }
     else if (mode === 5 || mode === 6) body = sensorLookStripes(box, m, fraction, mode === 6, colorOf);
     const arc = sensorLookArc(mode, box, m);
     const closed = mode >= 11;
@@ -18243,7 +18226,6 @@ function maybeFillTitleFromSensor(tab) {
       valueEl.style.removeProperty('font-size');
     }
   }
-
 
   const BINARY_SENSOR_ICON_PAIRS = Object.freeze({
     '': Object.freeze(['radiobox-blank', 'checkbox-marked-circle']),
@@ -18359,7 +18341,6 @@ function maybeFillTitleFromSensor(tab) {
     return pair[state.state] || translations.unknown || '--';
   }
 
-
   function updateSensorValuePreview(tab) {
     if (currentTileIndex === -1) return;
     const prefix = tab;
@@ -18427,6 +18408,7 @@ function maybeFillTitleFromSensor(tab) {
   function sensorModeFromChoices(c) {
     if (c.layout === 1) return 2;
     if (c.layout === 4) return 1;
+    if (c.layout === 5) return 15;
     if (c.layout === 2) return 3 + (c.form ? 2 : 0) + (c.orientation ? 1 : 0);
     if (c.layout === 3) {
       if (c.ring) return (c.place ? 11 : 13) + (c.form ? 1 : 0);
@@ -18440,6 +18422,7 @@ function maybeFillTitleFromSensor(tab) {
     const c = {layout: 0, form: 0, orientation: 0, ring: 0, place: 1};
     if (mode === 1) c.layout = 4;
     else if (mode === 2) c.layout = 1;
+    else if (mode === 15) c.layout = 5;
     else if (mode >= 3 && mode <= 6) Object.assign(c, {layout: 2, form: mode >= 5 ? 1 : 0, orientation: (mode - 3) % 2});
     else if (mode >= 7 && mode <= 10) Object.assign(c, {layout: 3, form: mode >= 9 ? 1 : 0, place: (mode - 7) % 2});
     else if (mode === 11 || mode === 12) Object.assign(c, {layout: 3, ring: 1, form: mode - 11, place: 1});
@@ -18494,7 +18477,7 @@ function maybeFillTitleFromSensor(tab) {
       if (label) label.classList.toggle('hidden', !shown);
       document.getElementById(prefix + '_' + field + '_choices')?.classList.toggle('hidden', !shown);
     };
-    const bar = c.layout === 2, ring = c.layout === 3, gauge = c.layout === 4;
+    const bar = c.layout === 2, ring = c.layout === 3, gauge = c.layout === 4, barGraph = c.layout === 5;
     row('sensor_form', bar || ring);
     row('sensor_orientation', bar);
     row('sensor_ring', ring);
@@ -18510,7 +18493,7 @@ function maybeFillTitleFromSensor(tab) {
     if (gaugeOption) gaugeOption.hidden = layout.dataset?.gauge !== '1' && !gauge;
     // The range belongs to the gauge and every look; the arc, size and
     // offset to the gauge alone.
-    if (gaugeWrap) gaugeWrap.classList.toggle('hidden', !(bar || ring || gauge));
+    if (gaugeWrap) gaugeWrap.classList.toggle('hidden', !(bar || ring || gauge || barGraph));
     const shapeWrap = document.getElementById(prefix + '_sensor_gauge_shape_fields');
     if (shapeWrap) shapeWrap.classList.toggle('hidden', !gauge);
     // The value size everywhere: alone, in the head, inside an arc or ring
@@ -18611,7 +18594,6 @@ function maybeFillTitleFromSensor(tab) {
     if (graphHeightEl) graphHeightEl.value = '';
   }
 
-
   function loadBinarySensorFields(tab, data) {
     loadIconColorFields(tab, data);
     const entity = document.getElementById(tab + '_binary_sensor_entity');
@@ -18652,7 +18634,6 @@ function maybeFillTitleFromSensor(tab) {
       tab + '_binary_sensor_popup_open_mode');
     if (popup) popup.value = '1';
   }
-
 
 function maybeFillTitleFromEnergy(tab) {
     maybeFillTitleFromEntity(tab, '_energy_entity');
@@ -18743,7 +18724,6 @@ function maybeFillTitleFromEnergy(tab) {
     const valueYOffsetEl = document.getElementById(prefix + '_energy_value_y_offset');
     if (valueYOffsetEl) valueYOffsetEl.value = '';
   }
-
   // Power flow tile (types/power_flow): the node sensors, the options and
   // the previews. The record (Tile::flow_entities) holds one entity per line
   // in Home Assistant's order; lines after the five pickers are kept.
@@ -19183,7 +19163,6 @@ function maybeFillTitleFromEnergy(tab) {
       'pointer-events:none"><svg width="' + width.toFixed(2) + '" height="' + height.toFixed(2) +
       '" style="position:absolute;left:0;top:0">' + svg + '</svg>' + html + '</div>');
   }
-
   // Buffer tank tile (types/buffer_tank): charge level (sensor_entity) and
   // 3..4 temperature sensors (flow_entities, top to bottom) with live preview.
   const BUFFER_TANK_TILE_TYPE = 31;
@@ -19214,6 +19193,12 @@ function maybeFillTitleFromEnergy(tab) {
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = lines[i] || '';
     });
+    const fontEl = document.getElementById(tab + '_buffer_tank_value_font');
+    if (fontEl) {
+      fontEl.value = (data?.sensor_value_font !== undefined && data?.sensor_value_font !== null)
+        ? String(data.sensor_value_font) : '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
   }
 
   function saveBufferTankFields(tab, formData) {
@@ -19221,6 +19206,7 @@ function maybeFillTitleFromEnergy(tab) {
     formData.append('buffer_level_entity', level);
     formData.append('sensor_entity', level);
     formData.append('flow_entities', bufferTankRecordFromInputs(tab));
+    formData.append('sensor_value_font', document.getElementById(tab + '_buffer_tank_value_font')?.value || '0');
   }
 
   function resetBufferTankFields(tab) {
@@ -19229,6 +19215,11 @@ function maybeFillTitleFromEnergy(tab) {
     for (const field of BUFFER_TANK_TEMP_FIELDS) {
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = '';
+    }
+    const fontEl = document.getElementById(tab + '_buffer_tank_value_font');
+    if (fontEl) {
+      fontEl.value = '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
     }
   }
 
@@ -19281,7 +19272,9 @@ function maybeFillTitleFromEnergy(tab) {
     const tempEntities = bufferTankLines(tile?.flow_entities || '').filter(Boolean).slice(0, 4);
     const count = tempEntities.length || 3;
     const dotSize = px(16);
-    const tempFs = px(compact ? 28 : 32);
+    const fontMap = { 1: 20, 2: 24, 3: 32, 4: 40, 5: 28 };
+    const tempPx = fontMap[Number(tile?.sensor_value_font)] || (compact ? 28 : 32);
+    const tempFs = px(tempPx);
     const dotGap = px(10);
     const rows = [];
     const activeColors = [];
@@ -19317,7 +19310,6 @@ function maybeFillTitleFromEnergy(tab) {
       '</div>';
     el.appendChild(wrap);
   }
-
 // Generated by tools/generate-weather-icon-fonts.mjs from
 // tools/weather-icons/parts.mjs. Do not edit by hand.
 // The device's filled, multi-color weather icons (weather_icon_table.h) as SVG
@@ -19367,7 +19359,6 @@ function maybeFillTitleFromEnergy(tab) {
     'weather-windy-variant': {tint: '#75AEB1', layers: [['#C3CCD8', 21], ['#A9C7E8', 22]]},
     'alert-circle-outline': {tint: '#E5533D', layers: [['#FFB020', 23]]},
   });
-
 
 function maybeFillTitleFromWeather(tab) {
     maybeFillTitleFromEntity(tab, '_weather_entity');
@@ -19834,7 +19825,6 @@ function maybeFillTitleFromWeather(tab) {
   }
   const weatherPreviewMeasure = {context: null};
 
-
 function maybeFillTitleFromScene(tab) {
     const prefix = tab;
     const typeSel = document.getElementById(prefix + '_tile_type');
@@ -19868,7 +19858,6 @@ function maybeFillTitleFromScene(tab) {
     if (sceneEl) sceneEl.value = '';
     resetIconColorFields(tab);
   }
-
 
 function normalizeIconName(value) {
     let icon = String(value || '').trim().toLowerCase();
@@ -20083,7 +20072,6 @@ function normalizeIconName(value) {
     if (border) border.checked = true;
     resetIconColorFields(tab);
   }
-
 
 function maybeFillTitleFromSwitch(tab) {
     maybeFillTitleFromEntity(tab, '_switch_entity');
@@ -20661,7 +20649,6 @@ function maybeFillTitleFromSwitch(tab) {
     syncSwitchChoices(tab);
   }
 
-
   function parseCoverPreviewPayload(value) {
     const out = {
       state: 'unknown',
@@ -20879,7 +20866,6 @@ function maybeFillTitleFromSwitch(tab) {
     if (popup) popup.value = '1';
     if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
   }
-
   // Lock (24), Alarm panel (25) and Fan (26): the Switch tile's header with
   // a control bar (types/device/device_tile.cpp); Vacuum (29) with its
   // buttons and map (types/vacuum/vacuum_tile.cpp). The preview mirrors the
@@ -21352,7 +21338,6 @@ function maybeFillTitleFromSwitch(tab) {
   function loadVacuumFields(tab, data) { loadDeviceFields(tab, data, 'vacuum'); }
   function saveVacuumFields(tab, formData) { saveDeviceFields(tab, formData, 'vacuum'); }
   function resetVacuumFields(tab) { resetDeviceFields(tab, 'vacuum'); }
-
   // Calendar (27): up to four Home Assistant calendars in their own colors
   // (types/calendar/calendar_tile.cpp). The preview mirrors the device: the
   // events payload of /api/sensor_values calendar_values (calendar_events.h),
@@ -21765,7 +21750,6 @@ function maybeFillTitleFromSwitch(tab) {
     if (popup) popup.value = '1';
   }
 
-
 function maybeFillTitleFromMedia(tab) {
     maybeFillTitleFromEntity(tab, '_media_entity');
   }
@@ -22176,7 +22160,6 @@ function maybeFillTitleFromMedia(tab) {
     mediaPreviewBarsColor(el);
   }
 
-
   const CLIMATE_TILE_CONTENT = Object.freeze({
     AUTO: 0,
     EMPTY: 1,
@@ -22495,7 +22478,6 @@ function maybeFillTitleFromMedia(tab) {
     updateDraft(tab);
     scheduleAutoSave(tab);
   }
-
 
   let climateGridDragState = null;
   let climateGridDragPreview = null;
@@ -22833,7 +22815,6 @@ function maybeFillTitleFromMedia(tab) {
     }
     return true;
   }
-
 
   function climateEditorState(tab) {
     const entity = document.getElementById(
@@ -23223,7 +23204,6 @@ function maybeFillTitleFromMedia(tab) {
       '<strong>' + escapeHtml(info.value) + '</strong></div>';
   }
 
-
   function selectClimateEditorItem(
       tab, index, cellIndex = -1, valueOverride = null) {
     const source = index >= 0
@@ -23348,7 +23328,6 @@ function maybeFillTitleFromMedia(tab) {
     });
     storeClimateGeometry(tab, stored);
   }
-
 
   function bindClimateMiniGrid(tab) {
     const grid = document.getElementById(
@@ -23876,7 +23855,6 @@ function maybeFillTitleFromMedia(tab) {
     }
   }
 
-
   function syncClimateSlotFields(
       tab, finalizePreviewSelection = false) {
     if (Number(document.getElementById(tab + '_tile_type')?.value) !== 17) {
@@ -24146,7 +24124,6 @@ function maybeFillTitleFromMedia(tab) {
     syncClimateSlotFields(tab, true);
     maybeFillTitleFromEntity(tab, '_climate_entity');
   }
-
 
   function parseClimatePreviewPayload(value) {
     const out = {
@@ -24671,7 +24648,6 @@ function maybeFillTitleFromMedia(tab) {
       '</div>';
   }
 
-
   function saveClimateFields(tab, formData) {
     saveIconColorFields(tab, formData);
     const packed = packClimateSlotConfig(tab);
@@ -24722,7 +24698,6 @@ function maybeFillTitleFromMedia(tab) {
     syncClimateSlotFields(tab);
   }
   bindClimatePreviewSelection();
-
   // The Camera tile's picture (src/types/camera/picture.h), kept in fields
   // the tile does not use otherwise: sensor_display_mode 1 = the picture,
   // sensor_decimals its placement (0 fill, 1 fit, 2 original), image_slideshow_sec
@@ -25623,7 +25598,6 @@ function maybeFillTitleFromMedia(tab) {
       .catch(() => input.setAttribute('aria-invalid', 'true'));
   });
 
-
 function loadAnimationFields(tab, data) {
     const el = document.getElementById(tab + '_animation_file');
     if (el) {
@@ -25689,7 +25663,6 @@ function loadAnimationFields(tab, data) {
     const zoomLbl = document.getElementById(tab + '_animation_zoom_val');
     if (zoomLbl) zoomLbl.textContent = '100';
   }
-
 
 function getClockPreviewLanguage() {
     return document.getElementById('language')?.value || document.documentElement.lang || 'en';
@@ -26359,7 +26332,6 @@ function getClockPreviewLanguage() {
     text.style.height = (l.textH * scale) + 'px';
   }
 
-
 // types/text/text_options.h: the alignment in sensor_gauge_max, bits 11-12
   // horizontal (0 centered, 1 left, 2 right), 13-14 vertical (0 middle,
   // 1 top, 2 bottom); the low bits keep 100 (a tile saved before).
@@ -26446,7 +26418,6 @@ function getClockPreviewLanguage() {
       if (el) el.value = '0';
     }
   }
-
 
   // Timer tile (types/timer, type 30): the shared fields (title, icon, icon
   // colors) and the preset's length (timer_length in seconds, kept in
@@ -26544,7 +26515,6 @@ function getClockPreviewLanguage() {
     return html + '<div class="tile-switch"><i class="mdi mdi-play"></i><span>' +
       escapeHtml(timerPreviewText('start', 'Start')) + '</span></div>';
   }
-
   function isEditablePreview(kind) { return ['number', 'select', 'datetime'].includes(kind); }
   // The preview's value as HTML: a number's unit a step smaller after it
   // (.tile-unit, like the panel's value_unit::show).
@@ -26571,7 +26541,6 @@ function getClockPreviewLanguage() {
     }
     return String(value.state);
   }
-
 
   function loadNumberFields(tab, data) {
     loadIconColorFields(tab, data);
@@ -26613,7 +26582,6 @@ function getClockPreviewLanguage() {
       tab + '_number_popup_open_mode');
     if (popup) popup.value = '1';
   }
-
 
   function loadSelectFields(tab, data) {
     loadIconColorFields(tab, data);
@@ -26657,7 +26625,6 @@ function getClockPreviewLanguage() {
       tab + '_select_popup_open_mode');
     if (popup) popup.value = '1';
   }
-
 
   function loadDateTimeFields(tab, data) {
     loadIconColorFields(tab, data);

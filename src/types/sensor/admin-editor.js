@@ -66,6 +66,7 @@
   function sensorModeFromChoices(c) {
     if (c.layout === 1) return 2;
     if (c.layout === 4) return 1;
+    if (c.layout === 5) return 15;
     if (c.layout === 2) return 3 + (c.form ? 2 : 0) + (c.orientation ? 1 : 0);
     if (c.layout === 3) {
       if (c.ring) return (c.place ? 11 : 13) + (c.form ? 1 : 0);
@@ -79,6 +80,7 @@
     const c = {layout: 0, form: 0, orientation: 0, ring: 0, place: 1};
     if (mode === 1) c.layout = 4;
     else if (mode === 2) c.layout = 1;
+    else if (mode === 15) c.layout = 5;
     else if (mode >= 3 && mode <= 6) Object.assign(c, {layout: 2, form: mode >= 5 ? 1 : 0, orientation: (mode - 3) % 2});
     else if (mode >= 7 && mode <= 10) Object.assign(c, {layout: 3, form: mode >= 9 ? 1 : 0, place: (mode - 7) % 2});
     else if (mode === 11 || mode === 12) Object.assign(c, {layout: 3, ring: 1, form: mode - 11, place: 1});
@@ -133,7 +135,7 @@
       if (label) label.classList.toggle('hidden', !shown);
       document.getElementById(prefix + '_' + field + '_choices')?.classList.toggle('hidden', !shown);
     };
-    const bar = c.layout === 2, ring = c.layout === 3, gauge = c.layout === 4;
+    const bar = c.layout === 2, ring = c.layout === 3, gauge = c.layout === 4, barGraph = c.layout === 5;
     row('sensor_form', bar || ring);
     row('sensor_orientation', bar);
     row('sensor_ring', ring);
@@ -149,7 +151,7 @@
     if (gaugeOption) gaugeOption.hidden = layout.dataset?.gauge !== '1' && !gauge;
     // The range belongs to the gauge and every look; the arc, size and
     // offset to the gauge alone.
-    if (gaugeWrap) gaugeWrap.classList.toggle('hidden', !(bar || ring || gauge));
+    if (gaugeWrap) gaugeWrap.classList.toggle('hidden', !(bar || ring || gauge || barGraph));
     const shapeWrap = document.getElementById(prefix + '_sensor_gauge_shape_fields');
     if (shapeWrap) shapeWrap.classList.toggle('hidden', !gauge);
     // The value size everywhere: alone, in the head, inside an arc or ring

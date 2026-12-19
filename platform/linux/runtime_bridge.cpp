@@ -757,7 +757,9 @@ void refreshActiveTilesFromCache() {
 void collectGraphEntities(const TileGridConfig& grid, std::vector<std::string>& out) {
   for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
     const Tile& tile = grid.tiles[i];
-    if (tile.type == TILE_SENSOR && tile.sensor_display_mode == 2 && tile.sensor_entity.length()) {
+    if (tile.type == TILE_SENSOR &&
+        (tile.sensor_display_mode == 2 || tile.sensor_display_mode == 15) &&
+        tile.sensor_entity.length()) {
       pushUniqueEntity(out, std::string(tile.sensor_entity.c_str()));
     }
   }

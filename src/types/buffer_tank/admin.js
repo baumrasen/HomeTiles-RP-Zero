@@ -28,6 +28,12 @@
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = lines[i] || '';
     });
+    const fontEl = document.getElementById(tab + '_buffer_tank_value_font');
+    if (fontEl) {
+      fontEl.value = (data?.sensor_value_font !== undefined && data?.sensor_value_font !== null)
+        ? String(data.sensor_value_font) : '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
   }
 
   function saveBufferTankFields(tab, formData) {
@@ -35,6 +41,7 @@
     formData.append('buffer_level_entity', level);
     formData.append('sensor_entity', level);
     formData.append('flow_entities', bufferTankRecordFromInputs(tab));
+    formData.append('sensor_value_font', document.getElementById(tab + '_buffer_tank_value_font')?.value || '0');
   }
 
   function resetBufferTankFields(tab) {
@@ -43,6 +50,11 @@
     for (const field of BUFFER_TANK_TEMP_FIELDS) {
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = '';
+    }
+    const fontEl = document.getElementById(tab + '_buffer_tank_value_font');
+    if (fontEl) {
+      fontEl.value = '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
     }
   }
 
@@ -95,7 +107,9 @@
     const tempEntities = bufferTankLines(tile?.flow_entities || '').filter(Boolean).slice(0, 4);
     const count = tempEntities.length || 3;
     const dotSize = px(16);
-    const tempFs = px(compact ? 28 : 32);
+    const fontMap = { 1: 20, 2: 24, 3: 32, 4: 40, 5: 28 };
+    const tempPx = fontMap[Number(tile?.sensor_value_font)] || (compact ? 28 : 32);
+    const tempFs = px(tempPx);
     const dotGap = px(10);
     const rows = [];
     const activeColors = [];

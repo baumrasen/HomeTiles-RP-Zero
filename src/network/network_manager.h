@@ -45,6 +45,9 @@ public:
   // Connection state: a volatile flag written by the worker ONLY. Every other
   // task may read it at any time (one writer, many readers).
   bool isMqttConnected() const { return mqtt_connected_flag; }
+#if defined(DEVICE_LINUX_RPZ)
+  void setMqttConnectedForLinux(bool connected) { mqtt_connected_flag = connected; }
+#endif
   uint16_t getMqttBufferSize() const { return mqtt_buffer_size; }
   // Reclaimable ESP-Hosted DMA reserve currently held by the MQTT worker.
   // Camera/network guards count it as protected headroom without freeing it.

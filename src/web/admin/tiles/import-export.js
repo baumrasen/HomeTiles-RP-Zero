@@ -1151,6 +1151,7 @@
       fd.append('buffer_level_entity', tile.sensor_entity || '');
       fd.append('sensor_entity', tile.sensor_entity || '');
       fd.append('flow_entities', tile.flow_entities || '');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
     } else if (safeType === MEDIA_TILE_TYPE) {
       fd.append('media_entity', tile.sensor_entity || tile.media_entity || '');
       fd.append('media_layout', Number(tile.sensor_display_mode) === 1 ? '1' : '0');

@@ -57,12 +57,14 @@ void append_sensor_fields_html(String& html, const String& tab_id) {
     html += "</option>";
   }
   html += "</select>\n";
+  const String bar_graph_label = String(tr.sensor_layout_bar) + " + " + String(tr.sensor_display_graph);
   const SwitchChoice layouts[] = {{"0", tr.sensor_layout_value},
                                   {"1", tr.sensor_display_graph},
                                   {"2", tr.sensor_layout_bar},
+                                  {"5", bar_graph_label.c_str()},
                                   {"3", tr.sensor_layout_ring},
                                   {"4", tr.sensor_display_gauge}};
-  append_switch_choice(html, tab_id, "sensor_layout", tr.switch_display, layouts, 5);
+  append_switch_choice(html, tab_id, "sensor_layout", tr.switch_display, layouts, 6);
   // The first form is a bar's fill or a ring's line (syncGaugeUi).
   String form_attrs = " data-level=\"";
   appendHtmlEscaped(form_attrs, tr.sensor_form_level);

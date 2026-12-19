@@ -25,6 +25,7 @@ inline void heap_caps_free(void* ptr) { std::free(ptr); }
 
 // Report ample memory on Linux so ESP32 low-RAM guards stay inactive.
 inline size_t heap_caps_get_free_size(uint32_t) { return 64U * 1024U * 1024U; }
+inline size_t heap_caps_get_total_size(uint32_t) { return 128U * 1024U * 1024U; }
 inline size_t heap_caps_get_largest_free_block(uint32_t) { return 32U * 1024U * 1024U; }
 inline size_t heap_caps_get_minimum_free_size(uint32_t) { return 64U * 1024U * 1024U; }
 inline void heap_caps_malloc_extmem_enable(size_t) {}

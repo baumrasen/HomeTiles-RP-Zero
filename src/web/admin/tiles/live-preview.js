@@ -441,6 +441,7 @@
       applyBufferTankPreview(tileElem, {
         sensor_entity: String(document.getElementById(prefix + '_buffer_level_entity')?.value || '').trim(),
         flow_entities: bufferTankRecordFromInputs(prefix),
+        sensor_value_font: Number(document.getElementById(prefix + '_buffer_tank_value_font')?.value || 0),
         span_w: tileSpan('span_w'),
         span_h: tileSpan('span_h'),
         title

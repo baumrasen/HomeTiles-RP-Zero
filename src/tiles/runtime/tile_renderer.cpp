@@ -5134,7 +5134,9 @@ static bool tile_graph_slot(uint16_t slot, const Tile*& tile, SensorTileWidgets*
   const uint8_t index = static_cast<uint8_t>(slot % TILES_PER_GRID);
   tile = &grid->tiles[index];
   widgets = &sensors[index];
-  return tile->type == TILE_SENSOR && tile->sensor_display_mode == 2 && widgets->chart && tile->sensor_entity.length();
+  return tile->type == TILE_SENSOR &&
+         (tile->sensor_display_mode == 2 || tile->sensor_display_mode == 15) &&
+         widgets->chart && tile->sensor_entity.length();
 }
 
 void tile_graph_request_soon() { g_tile_graph_page_shown = true; }

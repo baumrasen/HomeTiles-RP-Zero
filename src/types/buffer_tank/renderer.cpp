@@ -265,7 +265,9 @@ lv_obj_t* render_buffer_tank_tile(lv_obj_t* parent, int col, int row, const Tile
 
   const lv_font_t* title_font = &ui_font_28;
   const lv_font_t* level_font = &ui_font_48;
-  const lv_font_t* temp_font = (inner_w < 230) ? &ui_font_28 : &ui_font_32;
+  const lv_font_t* default_temp_font = (inner_w < 230) ? &ui_font_28 : &ui_font_32;
+  const lv_font_t* temp_font =
+      tile_layout::value_font_for_choice(tile.sensor_value_font, default_temp_font);
 
   // Title (top-left)
   st->title_label = lv_label_create(card);
