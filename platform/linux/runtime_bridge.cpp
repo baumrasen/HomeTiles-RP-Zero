@@ -1,5 +1,6 @@
 #include "runtime_bridge.h"
 #include "weather_detail_tile.h"
+#include "weather_anim.h"
 #include "weather_icon_packs.h"
 
 #include <Arduino.h>
@@ -402,6 +403,9 @@ void applyWeatherToSlot(uint8_t index, const Tile& tile, const std::string& payl
         lv_obj_t* anchor = tile_icon_disc::disc_of(w.icon_label);
         lv_obj_align_to(img, anchor ? anchor : w.icon_label, LV_ALIGN_CENTER, 0, 0);
         lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
+        hometiles_linux::weather_anim::attach(
+            lv_obj_get_parent(w.icon_label), anchor ? anchor : w.icon_label, img,
+            icon_name.c_str(), cond.c_str());
       } else {
         if (g_linux_weather_pack_imgs[index]) {
           lv_obj_add_flag(g_linux_weather_pack_imgs[index], LV_OBJ_FLAG_HIDDEN);
@@ -414,6 +418,10 @@ void applyWeatherToSlot(uint8_t index, const Tile& tile, const std::string& payl
           tile_icon_disc::set_icon_color(w.icon_label, lv_color_hex(tint ? tint : ui_theme::text()));
           tile_icon_disc::set_icon_hidden(w.icon_label, false);
         }
+        lv_obj_t* anchor = tile_icon_disc::disc_of(w.icon_label);
+        hometiles_linux::weather_anim::attach(
+            lv_obj_get_parent(w.icon_label), anchor ? anchor : w.icon_label, nullptr,
+            icon_name.c_str(), cond.c_str());
       }
     }
   }

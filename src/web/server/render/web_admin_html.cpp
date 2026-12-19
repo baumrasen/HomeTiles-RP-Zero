@@ -2299,6 +2299,30 @@ data-dhcp-note=")html";
 <script>window.HOMETILES_WEATHER_ICON_PACK=")html";
     appendHtmlEscaped(html, activePack.c_str());
     html += R"html(";</script>
+</div>
+<div>
+<label for="weather_icon_anim">)html";
+    appendHtmlEscaped(html, tr.tile_type_weather);
+    html += R"html( Animation</label>
+<select id="weather_icon_anim" name="weather_icon_anim" onchange="fetch('/api/weather-icon-packs',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'anim='+encodeURIComponent(this.value)})">
+)html";
+    const char* activeAnim = hometiles_linux::weatherAnimModeName(iconPacks.animMode());
+    const struct { const char* val; const char* label; } animOpts[] = {
+        {"auto", "Auto (Pack / Overlay)"},
+        {"overlay", "Overlay (Rain / Snow / Flash)"},
+        {"pack", "Animated Pack (.panim)"},
+        {"off", tr.notify_card_off},
+    };
+    for (const auto& opt : animOpts) {
+      html += "<option value=\"";
+      html += opt.val;
+      html += "\"";
+      if (strcmp(activeAnim, opt.val) == 0) html += " selected";
+      html += ">";
+      appendHtmlEscaped(html, opt.label);
+      html += "</option>";
+    }
+    html += R"html(</select>
 </div>)html";
   }
 #endif
