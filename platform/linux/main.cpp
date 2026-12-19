@@ -680,6 +680,7 @@ void buildScreen(AppState& app) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);
   std::signal(SIGINT, handleSignal);
   std::signal(SIGTERM, handleSignal);
   std::signal(SIGSEGV, handleSignal);
@@ -778,6 +779,8 @@ int main(int argc, char** argv) {
       webAdminServer.server.on("/api/pair/status", HTTP_GET, [&]() {
         String out = "{\"paired\":";
         out += pairing.hasKey() ? "true" : "false";
+        out += ",\"session_ready\":";
+        out += pairing.isSessionReady() ? "true" : "false";
         out += ",\"window_open\":";
         out += pairing.isWindowOpen() ? "true" : "false";
         out += ",\"phase\":\"";

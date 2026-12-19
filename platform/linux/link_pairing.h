@@ -29,6 +29,7 @@ class LinkPairingManager {
   void begin();
 
   bool hasKey() const;
+  bool isSessionReady() const;
   bool getKey(uint8_t out_key[command_channel::kPairKeySize],
               char out_key_id[command_channel::kKeyIdHexSize]) const;
   std::string signAnnouncement(const std::string& topic, const std::string& payload) const;
@@ -106,8 +107,11 @@ class LinkPairingManager {
   uint8_t session_[command_channel::kSessionSize] = {};
   uint32_t next_seq_ = 1;
   bool challenge_pending_ = false;
+  uint32_t last_hello_ms_ = 0;
+  uint8_t hello_attempts_ = 0;
   char challenge_[2 * command_channel::kChallengeSize + 1] = {};
   bool has_held_ = false;
+  uint32_t held_at_ms_ = 0;
   std::string held_topic_;
   std::string held_payload_;
 

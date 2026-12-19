@@ -20,6 +20,9 @@ constexpr const char* kPrefsNamespace = "tab5_config";
 constexpr const char* kRecordKey = "cmd_pairing";
 constexpr uint32_t kWindowDurationMs = 120000;
 constexpr uint32_t kConfirmRepeatMs = 2000;
+constexpr uint32_t kHelloMinIntervalMs = 3000;
+constexpr uint32_t kHelloRetryMs[] = {5000, 10000, 30000, 60000};
+constexpr uint32_t kHoldMs = 5000;
 
 bool linkTopicRootValid(const std::string& value, size_t max_len) {
   if (value.empty() || value.size() >= max_len || value.back() == '/') return false;
@@ -56,6 +59,11 @@ void LinkPairingManager::begin() {
 bool LinkPairingManager::hasKey() const {
   std::lock_guard<std::mutex> lock(mtx_);
   return has_key_;
+}
+
+bool LinkPairingManager::isSessionReady() const {
+  std::lock_guard<std::mutex> lock(mtx_);
+  return session_ready_;
 }
 
 bool LinkPairingManager::getKey(uint8_t out_key[command_channel::kPairKeySize],
@@ -191,9 +199,16 @@ void LinkPairingManager::onLinkConnected(bool pair_mode, BridgeWorker& worker) {
   if (!pair_mode) {
     session_ready_ = false;
     challenge_pending_ = false;
+    last_hello_ms_ = 0;
+    hello_attempts_ = 0;
     next_seq_ = 1;
     if (has_key_) {
-      worker.enqueueSubscribe(baseTopicUnlocked() + "/secure/bridge");
+      const std::string base = baseTopicUnlocked();
+      worker.enqueueSubscribe(base + "/secure/bridge");
+      char status_buf[96];
+      std::snprintf(status_buf, sizeof(status_buf),
+                    "{\"v\":1,\"state\":\"active\",\"kid\":\"%s\"}", keys_.key_id);
+      worker.enqueuePublish(base + "/stat/secure", status_buf, true);
       sendSessionHelloUnlocked(worker);
     }
     return;
@@ -260,6 +275,7 @@ bool LinkPairingManager::sealAndPublishUnlocked(BridgeWorker& worker,
 
 void LinkPairingManager::sendSessionHelloUnlocked(BridgeWorker& worker) {
   if (!has_key_) return;
+  const uint32_t now = millis();
   uint8_t raw_challenge[command_channel::kChallengeSize];
   secure_random::fill(raw_challenge, sizeof(raw_challenge));
   ht_crypto::hexEncode(raw_challenge, sizeof(raw_challenge), challenge_, sizeof(challenge_));
@@ -267,7 +283,10 @@ void LinkPairingManager::sendSessionHelloUnlocked(BridgeWorker& worker) {
   header.type = command_channel::MessageType::Hello;
   std::snprintf(header.name, sizeof(header.name), "%s", challenge_);
   challenge_pending_ = sealAndPublishUnlocked(worker, header, nullptr, 0);
-  std::printf("[SecureCmd] Session hello sent (kid=%s)\n", keys_.key_id);
+  last_hello_ms_ = now ? now : 1;
+  if (hello_attempts_ < 0xff) ++hello_attempts_;
+  std::printf("[SecureCmd] Session hello sent (kid=%s, attempt=%u)\n",
+              keys_.key_id, static_cast<unsigned>(hello_attempts_));
 }
 
 void LinkPairingManager::publishCommand(const std::string& topic, const std::string& payload,
@@ -281,10 +300,15 @@ void LinkPairingManager::publishCommand(const std::string& topic, const std::str
     return;
   }
   if (!session_ready_) {
+    const uint32_t now = millis();
     held_topic_ = topic;
     held_payload_ = payload;
+    held_at_ms_ = now ? now : 1;
     has_held_ = true;
-    if (!challenge_pending_) sendSessionHelloUnlocked(worker);
+    if (!challenge_pending_ || last_hello_ms_ == 0 ||
+        static_cast<uint32_t>(now - last_hello_ms_) >= kHelloMinIntervalMs) {
+      sendSessionHelloUnlocked(worker);
+    }
     std::printf("[SecureCmd] Held command '%s' while waiting for Bridge session\n", leaf);
     return;
   }
@@ -327,12 +351,14 @@ bool LinkPairingManager::handleSecureBridgeMessageUnlocked(const std::string& to
         session_ready_ = true;
         next_seq_ = 1;
         challenge_pending_ = false;
+        hello_attempts_ = 0;
         char status_buf[96];
         std::snprintf(status_buf, sizeof(status_buf),
                       "{\"v\":1,\"state\":\"active\",\"kid\":\"%s\"}", keys_.key_id);
         worker.enqueuePublish(base + "/stat/secure", status_buf, true);
         std::printf("[SecureCmd] Bridge session established (kid=%s)\n", keys_.key_id);
-        if (has_held_) {
+        const uint32_t now = millis();
+        if (has_held_ && static_cast<uint32_t>(now - held_at_ms_) <= kHoldMs) {
           const std::string ht = held_topic_;
           const std::string hp = held_payload_;
           has_held_ = false;
@@ -349,11 +375,17 @@ bool LinkPairingManager::handleSecureBridgeMessageUnlocked(const std::string& to
             sealAndPublishUnlocked(worker, ch, reinterpret_cast<const uint8_t*>(hp.data()), hp.size());
             std::printf("[SecureCmd] Flushed held command '%s'\n", leaf);
           }
+        } else if (has_held_) {
+          has_held_ = false;
+          held_topic_.clear();
+          held_payload_.clear();
         }
       }
     } else if (header.type == command_channel::MessageType::Rekey) {
       session_ready_ = false;
       challenge_pending_ = false;
+      hello_attempts_ = 0;
+      last_hello_ms_ = 0;
       next_seq_ = 1;
       std::printf("[SecureCmd] Bridge asked for rekey; sending new hello\n");
       sendSessionHelloUnlocked(worker);
@@ -472,6 +504,21 @@ void LinkPairingManager::service(BridgeWorker& worker) {
     publishPairUnlocked(worker, "confirm", "m", attempt_.confirm_panel,
                         sizeof(attempt_.confirm_panel), nullptr);
     attempt_.last_confirm_ms = now;
+  }
+  if (has_held_ && static_cast<uint32_t>(now - held_at_ms_) > kHoldMs) {
+    has_held_ = false;
+    held_topic_.clear();
+    held_payload_.clear();
+  }
+  if (has_key_ && !session_ready_ && worker.isConnected() && !worker.isPairMode()) {
+    const size_t retry_count = sizeof(kHelloRetryMs) / sizeof(kHelloRetryMs[0]);
+    const size_t idx = (hello_attempts_ == 0)
+                           ? 0
+                           : ((hello_attempts_ - 1) < retry_count ? (hello_attempts_ - 1) : (retry_count - 1));
+    const uint32_t wait_ms = (hello_attempts_ == 0) ? 0 : kHelloRetryMs[idx];
+    if (last_hello_ms_ == 0 || static_cast<uint32_t>(now - last_hello_ms_) >= wait_ms) {
+      sendSessionHelloUnlocked(worker);
+    }
   }
 }
 
