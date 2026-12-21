@@ -50,11 +50,13 @@ inline uint8_t fit(const Tile& tile) {
   return tile.sensor_decimals <= bridge_images::kOriginal ? tile.sensor_decimals : bridge_images::kFill;
 }
 
-inline uint8_t every(const Tile& tile) {
+constexpr uint16_t kTileEveryMax = 43200;  // up to 12 h (e.g. 3600 s for hourly meteograms)
+
+inline uint16_t every(const Tile& tile) {
   const uint16_t seconds = tile.image_slideshow_sec;
   if (seconds < bridge_images::kEveryMin) return bridge_images::kEveryMin;
-  if (seconds > bridge_images::kEveryMax) return bridge_images::kEveryMax;
-  return static_cast<uint8_t>(seconds);
+  if (seconds > kTileEveryMax) return kTileEveryMax;
+  return seconds;
 }
 
 inline uint8_t transparency(const Tile& tile) {

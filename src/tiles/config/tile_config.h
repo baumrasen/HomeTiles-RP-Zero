@@ -407,7 +407,9 @@ static constexpr size_t kFlowEntityLinesMax = 12;
 // of entries (types/camera/camera_entries.h).
 static constexpr bool tileKeepsFlowEntities(int type) {
   return type == TILE_POWER_FLOW || type == TILE_VACUUM || type == TILE_CAMERA ||
-         type == TILE_BUFFER_TANK;
+         type == TILE_BUFFER_TANK ||
+         type == TILE_DUAL_GRAPH ||
+         type == TILE_ENERGY_CHART;
 }
 
 static inline void normalizeFlowEntities(Tile& tile) {
@@ -472,7 +474,8 @@ static constexpr uint8_t kFlowHeaderBit = 0x01;
 static constexpr uint8_t kFlowNoCardBit = 0x02;
 static constexpr uint8_t kFlowGridInvertBit = 0x04;
 static constexpr uint8_t kFlowBatteryInvertBit = 0x08;
-static constexpr uint8_t kFlowOptionBits = 0x0F;
+static constexpr uint8_t kFlowExtendedBit = 0x10;
+static constexpr uint8_t kFlowOptionBits = 0x1F;
 
 static inline bool powerFlowOption(const Tile& tile, uint8_t bit) {
   return tile.type == TILE_POWER_FLOW && (tile.key_code & bit) != 0;

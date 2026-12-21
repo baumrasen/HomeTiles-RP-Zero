@@ -48,6 +48,7 @@ struct SensorGraphArea {
   lv_obj_t* icon = nullptr;
   uint32_t fallback_rgb = 0;
   bool has_fallback = false;
+  bool overlay_on_bar = false;
   uint8_t* masks = nullptr;  // the area's, then the line's
   size_t capacity = 0;
   int16_t* tops = nullptr;
@@ -160,15 +161,21 @@ static void sensor_graph_area_cb(lv_event_t* e) {
   lv_draw_image_dsc_init(&image);
   image.base.layer = layer;
   image.src = &area->area;
-  image.recolor = lv_obj_get_style_bg_color(frame, LV_PART_MAIN);
-  image.recolor_opa = LV_OPA_COVER;
-  image.opa =
-      tone_color::control_opa(ui_surface_style::icon_glow_percent(), tile_icon_disc::see_through(lv_obj_get_parent(frame)));
+  if (area->overlay_on_bar) {
+    image.recolor = lv_color_hex(0xFFFFFF);
+    image.recolor_opa = LV_OPA_COVER;
+    image.opa = 42;
+  } else {
+    image.recolor = lv_obj_get_style_bg_color(frame, LV_PART_MAIN);
+    image.recolor_opa = LV_OPA_COVER;
+    image.opa =
+        tone_color::control_opa(ui_surface_style::icon_glow_percent(), tile_icon_disc::see_through(lv_obj_get_parent(frame)));
+  }
   const lv_area_t area_at = {coords.x1, coords.y1 + area->rows.area_top, coords.x2, coords.y2};
   lv_draw_image(layer, &image, &area_at);
   image.src = &area->line;
-  image.recolor = line_color;
-  image.opa = LV_OPA_COVER;
+  image.recolor = area->overlay_on_bar ? lv_color_hex(0xFFFFFF) : line_color;
+  image.opa = area->overlay_on_bar ? 235 : LV_OPA_COVER;
   const lv_area_t line_at = {coords.x1, coords.y1 + area->rows.line_top, coords.x2,
                              coords.y1 + area->rows.line_top + area->rows.line_rows - 1};
   lv_draw_image(layer, &image, &line_at);
@@ -456,27 +463,21 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
   // (sensor_graph_box): the day's history from the Bridge, the line rounded
   // but cut flush at both ends by the chart's own bounds.
   lv_obj_t* chart = nullptr;
+  lv_obj_t* graph_frame = nullptr;
   lv_chart_series_t* series = nullptr;
   lv_obj_t* v = nullptr;
   const lv_area_t full_body_box = (graph_enabled || look_enabled) ? sensor_graph_box(tile) : lv_area_t{};
-  lv_area_t graph_box = full_body_box;
-  lv_area_t look_box = full_body_box;
-  if (combined_bar_graph) {
-    const int32_t total_w = lv_area_get_width(&full_body_box);
-    const int32_t gap = tile_layout::scale(10);
-    const int32_t min_bar = tile_layout::scale(28);
-    const int32_t max_bar = tile_layout::scale(72);
-    const int32_t bar_w = std::clamp(static_cast<int32_t>(total_w * 28 / 100), min_bar,
-                                     std::max(min_bar, std::min(max_bar, total_w / 2)));
-    look_box.x2 = look_box.x1 + bar_w - 1;
-    graph_box.x1 = std::min(full_body_box.x2, look_box.x2 + 1 + gap);
-  }
+  // Combined mode (kLevelUpGraph): vertical level bar and 24h history graph
+  // share the full body box width, with the graph rendered cleanly on top.
+  const lv_area_t& graph_box = full_body_box;
+  const lv_area_t& look_box = full_body_box;
   if (graph_enabled) {
     const lv_area_t& box = graph_box;
     // The frame: a resting surface (the area's color, see
     // sensor_graph_area_cb) with the Switch bar's radius that never fills
     // itself; the graph's masks take its bottom corners, the top stays open.
     lv_obj_t* frame = lv_obj_create(card);
+    graph_frame = frame;
     if (frame) {
       tile_icon_disc::mark_surface(frame);
       lv_obj_set_style_bg_opa(frame, LV_OPA_TRANSP, LV_PART_MAIN);
@@ -508,9 +509,10 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
       lv_obj_set_style_border_width(chart, 0, LV_PART_MAIN);
       lv_obj_set_style_shadow_width(chart, 0, LV_PART_MAIN);
       lv_obj_set_style_radius(chart, 0, LV_PART_MAIN);
-      // Room above the day's maximum and below its minimum for the line.
+      // Room above the day's maximum and below its minimum for the line;
+      // combined bar+graph uses 0 vertical padding so the Y-axis matches the bar 1:1.
       lv_obj_set_style_pad_hor(chart, 0, LV_PART_MAIN);
-      lv_obj_set_style_pad_ver(chart, tile_layout::scale(8), LV_PART_MAIN);
+      lv_obj_set_style_pad_ver(chart, combined_bar_graph ? 0 : tile_layout::scale(8), LV_PART_MAIN);
 
       series = lv_chart_add_series(chart, lv_color_hex(ui_theme::icon()), LV_CHART_AXIS_PRIMARY_Y);
       // The line is one of the graph's pictures (sensor_graph_area_cb).
@@ -521,6 +523,7 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
       lv_chart_set_all_value(chart, series, LV_CHART_POINT_NONE);
       auto* area = new SensorGraphArea();
       area->icon = icon_lbl;
+      area->overlay_on_bar = combined_bar_graph;
       if (tile.icon_colors.length()) {
         uint32_t fixed_rgb = 0;
         if (tile_icon_colors::resolve(tile.icon_colors.c_str(), "", nullptr, fixed_rgb)) {
@@ -550,6 +553,9 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
   if (look_enabled) {
     const lv_area_t& box = look_box;
     look = sensor_look_view::create(card, tile, icon_lbl, box, gauge_min, gauge_max);
+    if (combined_bar_graph && graph_frame) {
+      lv_obj_move_foreground(graph_frame);
+    }
     if (!graph_enabled) {
       if (sensor_look::value_inside(display_mode)) {
         if (tile.title.length()) title_label = tile_header::corner_title(card, tile, tile.title.c_str());

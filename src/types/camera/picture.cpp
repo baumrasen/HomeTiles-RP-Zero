@@ -37,10 +37,13 @@ struct PictureTile {
   lv_obj_t* pill = nullptr;
   lv_image_dsc_t* dsc = nullptr;
   String entity;
-  uint16_t width = 0;  // the card's size = the picture's
+  uint16_t width = 0;      // the card's size in pixels
   uint16_t height = 0;
+  uint16_t req_width = 0;  // requested bridge image size (clamped to kMaxEdge)
+  uint16_t req_height = 0;
   uint8_t fit = bridge_images::kFill;
-  uint8_t every = bridge_images::kEveryDefault;
+  uint16_t every = bridge_images::kEveryDefault;
+  uint32_t last_shown_ms = 0;
   uint8_t transparency = 0;
   char key[bridge_images::kKeyLength + 1] = "";
   // The color the corners were rounded towards (native RGB565) and with
@@ -250,16 +253,69 @@ bool show_head(PictureTile& tile) {
   return true;
 }
 
+// Bilinear RGB565 upscale used when a large display tile (e.g. 6 columns on
+// 1080p) exceeds bridge_images::kMaxEdge and is requested proportionally
+// scaled down from the Bridge.
+uint16_t* scale_rgb565_bilinear(const uint16_t* src, uint16_t sw, uint16_t sh,
+                                uint16_t dw, uint16_t dh) {
+  if (!src || sw == 0 || sh == 0 || dw == 0 || dh == 0) return nullptr;
+  uint16_t* dst = static_cast<uint16_t*>(malloc(static_cast<size_t>(dw) * dh * sizeof(uint16_t)));
+  if (!dst) return nullptr;
+  for (uint16_t y = 0; y < dh; ++y) {
+    const float sy = dh > 1 ? (static_cast<float>(y) * (sh - 1)) / static_cast<float>(dh - 1) : 0.0f;
+    const uint16_t y0 = static_cast<uint16_t>(sy);
+    const uint16_t y1 = y0 + 1 < sh ? y0 + 1 : y0;
+    const float fy = sy - static_cast<float>(y0);
+    const uint16_t* row0 = src + static_cast<size_t>(y0) * sw;
+    const uint16_t* row1 = src + static_cast<size_t>(y1) * sw;
+    uint16_t* out = dst + static_cast<size_t>(y) * dw;
+    for (uint16_t x = 0; x < dw; ++x) {
+      const float sx = dw > 1 ? (static_cast<float>(x) * (sw - 1)) / static_cast<float>(dw - 1) : 0.0f;
+      const uint16_t x0 = static_cast<uint16_t>(sx);
+      const uint16_t x1 = x0 + 1 < sw ? x0 + 1 : x0;
+      const float fx = sx - static_cast<float>(x0);
+      const uint16_t p00 = row0[x0], p10 = row0[x1];
+      const uint16_t p01 = row1[x0], p11 = row1[x1];
+      auto lerp = [&](int shift, int mask) -> uint16_t {
+        const float c00 = static_cast<float>((p00 >> shift) & mask);
+        const float c10 = static_cast<float>((p10 >> shift) & mask);
+        const float c01 = static_cast<float>((p01 >> shift) & mask);
+        const float c11 = static_cast<float>((p11 >> shift) & mask);
+        const float top = c00 + (c10 - c00) * fx;
+        const float bot = c01 + (c11 - c01) * fx;
+        const int v = static_cast<int>(top + (bot - top) * fy + 0.5f);
+        return static_cast<uint16_t>(v < 0 ? 0 : (v > mask ? mask : v));
+      };
+      const uint16_t r = lerp(11, 0x1F);
+      const uint16_t g = lerp(5, 0x3F);
+      const uint16_t b = lerp(0, 0x1F);
+      out[x] = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+    }
+  }
+  return dst;
+}
+
 // Decodes `picture` for `tile` and shows it.
 void show(PictureTile& tile, const bridge_images::Picture& picture) {
   const uint32_t started_ms = millis();
   uint16_t w = 0, h = 0;
   uint16_t* pixels =
-      image_screensaver_decode_picture(picture.jpeg, picture.length, tile.width, tile.height, w, h);
-  if (!pixels || w != tile.width || h != tile.height) {
+      image_screensaver_decode_picture(picture.jpeg, picture.length, tile.req_width, tile.req_height, w, h);
+  if (!pixels || w != tile.req_width || h != tile.req_height) {
     free(pixels);
     Serial.printf("[CameraTile] %s: picture could not be decoded\n", tile.entity.c_str());
     return;
+  }
+  if (w != tile.width || h != tile.height) {
+    uint16_t* scaled = scale_rgb565_bilinear(pixels, w, h, tile.width, tile.height);
+    free(pixels);
+    if (!scaled) {
+      Serial.printf("[CameraTile] %s: picture could not be scaled\n", tile.entity.c_str());
+      return;
+    }
+    pixels = scaled;
+    w = tile.width;
+    h = tile.height;
   }
   const uint16_t radius = static_cast<uint16_t>(std::max(0, static_cast<int>(lv_obj_get_style_radius(tile.card, LV_PART_MAIN))));
   const uint16_t under = camera_picture_layout::rgb565(color_behind(tile.card));
@@ -288,6 +344,8 @@ void show(PictureTile& tile, const bridge_images::Picture& picture) {
   tile.under = under;
   tile.radius = radius;
   memcpy(tile.key, picture.key, sizeof(tile.key));
+  tile.last_shown_ms = millis();
+  if (tile.every > bridge_images::kEveryMax) g_topics_due = true;
   Serial.printf("[CameraTile] %s %s shown in %lu ms\n", tile.entity.c_str(), tile.key,
                 static_cast<unsigned long>(millis() - started_ms));
 }
@@ -303,8 +361,14 @@ void update_topics() {
     for (const PictureTile* tile : g_tiles) {
       const bool camera = is_camera(tile->entity);
       if (camera && !(awake && on_screen(tile->card))) continue;
-      if (!bridge_images::pictureSuffix(suffix, sizeof(suffix), tile->width, tile->height, tile->fit,
-                                        camera ? tile->every : 0)) {
+      if (camera && tile->every > bridge_images::kEveryMax && tile->key[0] != '\0') {
+        const uint32_t elapsed_ms = millis() - tile->last_shown_ms;
+        if (elapsed_ms < static_cast<uint32_t>(tile->every) * 1000UL) continue;
+      }
+      const uint8_t bridge_every =
+          !camera ? 0 : static_cast<uint8_t>(tile->every > bridge_images::kEveryMax ? bridge_images::kEveryMax : tile->every);
+      if (!bridge_images::pictureSuffix(suffix, sizeof(suffix), tile->req_width, tile->req_height, tile->fit,
+                                        bridge_every)) {
         continue;
       }
       entities.push_back(tile->entity);
@@ -381,9 +445,19 @@ void attach(lv_obj_t* card, lv_obj_t* icon, lv_obj_t* title, const Tile& tile, c
   if (!card || !wanted(tile)) return;
   const int width = tile_geometry::extent(tile.col, std::max(1.0f, tile.span_w), GRID_CELL_W, GRID_GAP);
   const int height = tile_geometry::extent(tile.row, std::max(1.0f, tile.span_h), GRID_CELL_H, GRID_GAP);
-  if (width < bridge_images::kMinEdge || height < bridge_images::kMinEdge ||
-      width > bridge_images::kMaxEdge || height > bridge_images::kMaxEdge) {
+  if (width < bridge_images::kMinEdge || height < bridge_images::kMinEdge) {
     return;
+  }
+  uint16_t req_w = static_cast<uint16_t>(width);
+  uint16_t req_h = static_cast<uint16_t>(height);
+  if (width > bridge_images::kMaxEdge || height > bridge_images::kMaxEdge) {
+    const float sx = static_cast<float>(bridge_images::kMaxEdge) / static_cast<float>(width);
+    const float sy = static_cast<float>(bridge_images::kMaxEdge) / static_cast<float>(height);
+    const float s = sx < sy ? sx : sy;
+    req_w = static_cast<uint16_t>(std::max<int>(bridge_images::kMinEdge,
+                                                std::min<int>(bridge_images::kMaxEdge, static_cast<int>(width * s + 0.5f))));
+    req_h = static_cast<uint16_t>(std::max<int>(bridge_images::kMinEdge,
+                                                std::min<int>(bridge_images::kMaxEdge, static_cast<int>(height * s + 0.5f))));
   }
   PictureTile* picture_tile = new PictureTile();
   picture_tile->card = card;
@@ -392,6 +466,8 @@ void attach(lv_obj_t* card, lv_obj_t* icon, lv_obj_t* title, const Tile& tile, c
   picture_tile->entity = entity;
   picture_tile->width = static_cast<uint16_t>(width);
   picture_tile->height = static_cast<uint16_t>(height);
+  picture_tile->req_width = req_w;
+  picture_tile->req_height = req_h;
   picture_tile->fit = fit(tile);
   picture_tile->every = every(tile);
   picture_tile->transparency = transparency(tile);
@@ -401,7 +477,7 @@ void attach(lv_obj_t* card, lv_obj_t* icon, lv_obj_t* title, const Tile& tile, c
   // No icon look in between when the picture is at hand.
   if (!adopt_parked(*picture_tile)) {
     const bridge_images::Picture* picture = bridge_images::find(
-        picture_tile->entity.c_str(), picture_tile->width, picture_tile->height, picture_tile->fit);
+        picture_tile->entity.c_str(), picture_tile->req_width, picture_tile->req_height, picture_tile->fit);
     if (picture) show(*picture_tile, *picture);
   }
 }
@@ -436,7 +512,7 @@ void service() {
     if (!tile->due) continue;
     tile->due = false;
     const bridge_images::Picture* picture =
-        bridge_images::find(tile->entity.c_str(), tile->width, tile->height, tile->fit);
+        bridge_images::find(tile->entity.c_str(), tile->req_width, tile->req_height, tile->fit);
     // A missing picture keeps the last one shown (its JPEG may have made room
     // for others after decoding).
     if (!picture || strcmp(picture->key, tile->key) == 0) continue;

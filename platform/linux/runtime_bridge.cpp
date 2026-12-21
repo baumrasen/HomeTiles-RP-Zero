@@ -5,15 +5,25 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
 #include <libs/tjpgd/tjpgd.h>
 #include <lvgl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/time.h>
+#include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "src/audio/speaker.h"
@@ -29,6 +39,7 @@
 #include "src/network/network_manager.h"
 #include "src/network/secure/command_channel.h"
 #include "src/video/camera_stream.h"
+#include "src/video/tcp_ack_wire.h"
 #include "src/tiles/config/tile_config.h"
 #include "src/tiles/config/tile_icon_colors.h"
 #include "src/tiles/config/tile_tint.h"
@@ -41,6 +52,8 @@
 #include "src/tiles/runtime/tile_rule_icon.h"
 #include "src/types/binary_sensor/renderer.h"
 #include "src/types/buffer_tank/renderer.h"
+#include "src/types/dual_graph/renderer.h"
+#include "src/types/energy_chart/renderer.h"
 #include "src/types/climate/renderer.h"
 #include "src/types/climate/state.h"
 #include "src/types/climate/visuals.h"
@@ -287,14 +300,21 @@ void applyHistoryToSlot(uint8_t index, const std::vector<float>& raw_values) {
 
   float min_v = 0.0f, max_v = 0.0f;
   bool has_range = false;
-  for (float v : values) {
-    if (!std::isfinite(v)) continue;
-    if (!has_range) {
-      min_v = max_v = v;
-      has_range = true;
-    } else {
-      if (v < min_v) min_v = v;
-      if (v > max_v) max_v = v;
+  if (w.look && w.gauge_max > w.gauge_min) {
+    // Combined bar + graph mode: lock graph Y-axis to the bar's exact min..max scale.
+    min_v = w.gauge_min;
+    max_v = w.gauge_max;
+    has_range = true;
+  } else {
+    for (float v : values) {
+      if (!std::isfinite(v)) continue;
+      if (!has_range) {
+        min_v = max_v = v;
+        has_range = true;
+      } else {
+        if (v < min_v) min_v = v;
+        if (v > max_v) max_v = v;
+      }
     }
   }
 
@@ -592,6 +612,7 @@ void applySensorStateUpdate(const std::string& entity_id, const std::string& pay
   haBridgeConfig.updateSensorValue(String(entity_id.c_str()), String(payload.c_str()));
   power_flow_entity_changed(entity_id.c_str());
   buffer_tank_entity_changed(entity_id.c_str(), payload.c_str());
+  dual_graph_tile::on_state(entity_id.c_str(), payload.c_str());
 
   const String unit = haBridgeConfig.findSensorUnit(String(entity_id.c_str()));
   queue_sensor_popup_value(entity_id.c_str(), payload.c_str(), unit.c_str());
@@ -707,6 +728,9 @@ void applyHistoryResponse(const std::string& payload) {
   std::printf("[TileGraph] History received for %s (%zu points, %zu finite)\n",
               ent, values.size(), finite_cnt);
 
+  dual_graph_tile::on_history(ent, values);
+  energy_chart_tile::on_history(ent, values);
+
   if (!g_active_grid) return;
   for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
     const Tile& tile = g_active_grid->tiles[i];
@@ -769,6 +793,21 @@ void collectGraphEntities(const TileGridConfig& grid, std::vector<std::string>& 
         (tile.sensor_display_mode == 2 || tile.sensor_display_mode == 15) &&
         tile.sensor_entity.length()) {
       pushUniqueEntity(out, std::string(tile.sensor_entity.c_str()));
+    } else if (tile.type == TILE_DUAL_GRAPH) {
+      if (tile.sensor_entity.length()) {
+        pushUniqueEntity(out, std::string(tile.sensor_entity.c_str()));
+      }
+      const String s2 = flowEntityAt(tile.flow_entities, 0);
+      if (s2.length()) {
+        pushUniqueEntity(out, std::string(s2.c_str()));
+      }
+    } else if (tile.type == TILE_ENERGY_CHART) {
+      for (size_t k = 0; k < 3; ++k) {
+        const String ent = flowEntityAt(tile.flow_entities, k);
+        if (ent.length()) {
+          pushUniqueEntity(out, std::string(ent.c_str()));
+        }
+      }
     }
   }
 }
@@ -802,9 +841,10 @@ void collectGridEntities(const TileGridConfig& grid,
       if (tile.weather_humidity_sensor.length()) {
         pushUniqueEntity(sensor_entities, std::string(tile.weather_humidity_sensor.c_str()));
       }
-    } else if ((tile.type == TILE_POWER_FLOW || tile.type == TILE_BUFFER_TANK) &&
+    } else if ((tile.type == TILE_POWER_FLOW || tile.type == TILE_BUFFER_TANK ||
+                tile.type == TILE_DUAL_GRAPH || tile.type == TILE_ENERGY_CHART) &&
                (tile.flow_entities.length() || tile.sensor_entity.length())) {
-      if (tile.type == TILE_BUFFER_TANK && tile.sensor_entity.length()) {
+      if ((tile.type == TILE_BUFFER_TANK || tile.type == TILE_DUAL_GRAPH) && tile.sensor_entity.length()) {
         pushUniqueEntity(sensor_entities, std::string(tile.sensor_entity.c_str()));
       }
       const std::string raw(tile.flow_entities.c_str());
@@ -2168,9 +2208,19 @@ bool mqttPublishMediaPlay(const char* entity_id, const char* media_content_id,
   return publishMediaJson(entity_id, "play_media", fields);
 }
 
+namespace {
+std::unordered_set<std::string> g_subscribed_tile_pictures;
+}  // namespace
+
 void mqttSetTilePictures(const String* entities, const String* suffixes, size_t count) {
-  if (!g_bridge_subscribe_cb || !entities || !suffixes) return;
+  if (!g_bridge_subscribe_cb) return;
+  if (!entities || !suffixes || count == 0) {
+    g_subscribed_tile_pictures.clear();
+    return;
+  }
   const String prefix = mqttTopics.haPrefix().length() ? mqttTopics.haPrefix() : String("ha/statestream");
+  std::unordered_set<std::string> next_topics;
+  next_topics.reserve(count);
   for (size_t i = 0; i < count; ++i) {
     if (!entities[i].length() || !suffixes[i].length()) continue;
     std::string topic(prefix.c_str());
@@ -2181,8 +2231,12 @@ void mqttSetTilePictures(const String* entities, const String* suffixes, size_t 
     }
     topic += "/";
     topic += suffixes[i].c_str();
-    g_bridge_subscribe_cb(topic);
+    next_topics.insert(topic);
+    if (g_subscribed_tile_pictures.find(topic) == g_subscribed_tile_pictures.end()) {
+      g_bridge_subscribe_cb(topic);
+    }
   }
+  g_subscribed_tile_pictures = std::move(next_topics);
 }
 
 void mqttPublishCameraCommand(const char* entity_id, const char* command, uint8_t fps) {
@@ -2363,21 +2417,418 @@ bool DisplayManager::setSinglePsramBufferLines(size_t) { return true; }
 bool DisplayManager::restoreDrawBufferAfterSinglePsram() { return true; }
 bool DisplayManager::restoreBufferLinesAfterOta(size_t) { return true; }
 
-// Linux camera_stream shims (still/snapshot cameras render via bridge_images).
-bool camera_stream_start(const char*, uint32_t, bool, uint16_t, uint16_t) { return false; }
-void camera_stream_keep_jpeg(bool) {}
-bool camera_stream_take_kept_jpeg(uint8_t*& jpeg, size_t& bytes) {
-  jpeg = nullptr;
-  bytes = 0;
-  return false;
+// Linux HTCAM/1 TCP camera stream client (decodes frames via tjpgd for LVGL).
+namespace {
+
+struct LinuxCameraStream {
+  std::mutex mu;
+  std::thread worker;
+  std::atomic<bool> stop_req{false};
+  std::atomic<bool> active{false};
+  std::atomic<bool> keep_jpeg{false};
+  std::atomic<bool> transport_failed{false};
+  std::atomic<uint32_t> first_frame_ms{0};
+
+  uint16_t* pending_pixels = nullptr;
+  uint16_t pending_w = 0;
+  uint16_t pending_h = 0;
+  bool pending_ready = false;
+
+  uint16_t* shown_pixels = nullptr;
+  lv_image_dsc_t shown_dsc{};
+
+  uint8_t* kept_jpeg = nullptr;
+  size_t kept_len = 0;
+  uint32_t kept_at_ms = 0;
+
+  std::string status_text;
+  bool status_error = false;
+  bool status_dirty = false;
+};
+
+LinuxCameraStream g_cam_stream;
+
+bool parseCamTcpUrl(const char* url, std::string& host, uint16_t& port, std::string& token) {
+  if (!url) return false;
+  static constexpr const char kScheme[] = "tcp://";
+  const size_t slen = sizeof(kScheme) - 1;
+  if (std::strncmp(url, kScheme, slen) != 0) return false;
+  const char* p = url + slen;
+  const char* slash = std::strchr(p, '/');
+  if (!slash || slash == p || slash[1] == '\0') return false;
+  const std::string hostport(p, static_cast<size_t>(slash - p));
+  token.assign(slash + 1);
+  if (hostport.empty()) return false;
+  size_t colon = std::string::npos;
+  if (hostport.front() == '[') {
+    const size_t rb = hostport.find(']');
+    if (rb == std::string::npos || rb + 2 > hostport.size() || hostport[rb + 1] != ':') return false;
+    host = hostport.substr(1, rb - 1);
+    colon = rb + 1;
+  } else {
+    colon = hostport.rfind(':');
+    if (colon == std::string::npos || colon == 0) return false;
+    host = hostport.substr(0, colon);
+  }
+  const unsigned long pv = std::strtoul(hostport.c_str() + colon + 1, nullptr, 10);
+  if (pv == 0 || pv > 65535) return false;
+  port = static_cast<uint16_t>(pv);
+  return !host.empty() && !token.empty();
 }
-void camera_stream_stop() {}
-void camera_stream_process_ui(lv_obj_t*, lv_obj_t*) {}
-void camera_stream_set_external_status(const char*, bool) {}
-bool camera_stream_status_is_error() { return false; }
-bool camera_stream_is_active() { return false; }
-uint32_t camera_stream_first_frame_ms() { return 0; }
-bool camera_stream_take_transport_failure() { return false; }
+
+int connectCamTcp(const std::string& host, uint16_t port, int timeout_ms, std::atomic<bool>& stop_req) {
+  struct addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  char port_str[16];
+  std::snprintf(port_str, sizeof(port_str), "%u", static_cast<unsigned>(port));
+  struct addrinfo* res = nullptr;
+  if (getaddrinfo(host.c_str(), port_str, &hints, &res) != 0 || !res) return -1;
+
+  int fd = -1;
+  for (struct addrinfo* ai = res; ai && !stop_req.load(); ai = ai->ai_next) {
+    fd = socket(ai->ai_family, ai->ai_socktype | SOCK_NONBLOCK, ai->ai_protocol);
+    if (fd < 0) continue;
+    int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+    if (rc < 0 && errno == EINPROGRESS) {
+      int waited = 0;
+      bool connected = false;
+      while (waited < timeout_ms && !stop_req.load()) {
+        struct pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        const int pr = poll(&pfd, 1, 150);
+        if (pr > 0) {
+          int err = 0;
+          socklen_t elen = sizeof(err);
+          if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
+            connected = true;
+          }
+          break;
+        }
+        if (pr < 0 && errno != EINTR) break;
+        waited += 150;
+      }
+      if (!connected) {
+        close(fd);
+        fd = -1;
+        continue;
+      }
+    } else if (rc < 0) {
+      close(fd);
+      fd = -1;
+      continue;
+    }
+    break;
+  }
+  freeaddrinfo(res);
+  return fd;
+}
+
+bool camSendAll(int fd, const void* data, size_t len, std::atomic<bool>& stop_req) {
+  const auto* p = static_cast<const uint8_t*>(data);
+  size_t sent = 0;
+  while (sent < len && !stop_req.load()) {
+    struct pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLOUT;
+    const int pr = poll(&pfd, 1, 200);
+    if (pr == 0) continue;
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    const ssize_t n = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+    if (n <= 0) {
+      if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+      return false;
+    }
+    sent += static_cast<size_t>(n);
+  }
+  return sent == len;
+}
+
+bool camRecvExact(int fd, uint8_t* dst, size_t len, std::atomic<bool>& stop_req, int timeout_ms = 15000) {
+  size_t got = 0;
+  int idle_ms = 0;
+  while (got < len && !stop_req.load()) {
+    struct pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    const int pr = poll(&pfd, 1, 200);
+    if (pr == 0) {
+      idle_ms += 200;
+      if (timeout_ms > 0 && idle_ms >= timeout_ms) return false;
+      continue;
+    }
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    const ssize_t n = recv(fd, dst + got, len - got, 0);
+    if (n == 0) return false;
+    if (n < 0) {
+      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+      return false;
+    }
+    got += static_cast<size_t>(n);
+    idle_ms = 0;
+  }
+  return got == len;
+}
+
+void camStreamWorker(std::string host, uint16_t port, std::string token) {
+  const int fd = connectCamTcp(host, port, 4000, g_cam_stream.stop_req);
+  if (fd < 0) {
+    if (!g_cam_stream.stop_req.load()) {
+      std::fprintf(stderr, "[CameraStream] TCP connect to %s:%u failed\n", host.c_str(), port);
+      g_cam_stream.transport_failed.store(true);
+      camera_stream_set_external_status(i18n::strings(configManager.getConfig().language).camera_url_open_failed, true);
+    }
+    g_cam_stream.active.store(false);
+    return;
+  }
+
+  const std::string req = "HTCAM/1 " + token + "\n";
+  if (!camSendAll(fd, req.data(), req.size(), g_cam_stream.stop_req)) {
+    close(fd);
+    if (!g_cam_stream.stop_req.load()) g_cam_stream.transport_failed.store(true);
+    g_cam_stream.active.store(false);
+    return;
+  }
+
+  uint8_t hello[tcp_ack::kHelloBytes] = {};
+  uint16_t status = 0, chunk_sz = 0;
+  if (!camRecvExact(fd, hello, sizeof(hello), g_cam_stream.stop_req, 5000) ||
+      !tcp_ack::decodeHello(hello, &status, &chunk_sz) ||
+      status != tcp_ack::kHelloAccepted) {
+    std::fprintf(stderr, "[CameraStream] Hello failed (status=%u)\n", static_cast<unsigned>(status));
+    close(fd);
+    if (!g_cam_stream.stop_req.load()) g_cam_stream.transport_failed.store(true);
+    g_cam_stream.active.store(false);
+    return;
+  }
+  if (chunk_sz < 1024) chunk_sz = static_cast<uint16_t>(tcp_ack::kChunkBytes);
+  if (chunk_sz > 32768) chunk_sz = 32768;
+
+  std::vector<uint8_t> jpeg;
+  while (!g_cam_stream.stop_req.load()) {
+    uint8_t hdr[tcp_ack::kFrameHeaderBytes] = {};
+    if (!camRecvExact(fd, hdr, sizeof(hdr), g_cam_stream.stop_req, 30000)) {
+      if (!g_cam_stream.stop_req.load()) g_cam_stream.transport_failed.store(true);
+      break;
+    }
+    if (std::memcmp(hdr, tcp_ack::kFrameMagic, sizeof(tcp_ack::kFrameMagic)) != 0) {
+      g_cam_stream.transport_failed.store(true);
+      break;
+    }
+    const uint8_t type = hdr[4];
+    const uint32_t seq = tcp_ack::readBe32(hdr + 8);
+    const uint32_t len = tcp_ack::readBe32(hdr + 12);
+    if (type == tcp_ack::kMessageEnd) break;
+    if (type == tcp_ack::kMessageFlush) continue;
+    if (type != tcp_ack::kMessageFrame || len == 0 || len > 512U * 1024U) {
+      g_cam_stream.transport_failed.store(true);
+      break;
+    }
+
+    jpeg.resize(len);
+    uint32_t received = 0;
+    bool ok = true;
+    while (received < len && !g_cam_stream.stop_req.load()) {
+      const uint32_t remain = len - received;
+      const uint32_t take = remain < chunk_sz ? remain : chunk_sz;
+      if (!camRecvExact(fd, jpeg.data() + received, take, g_cam_stream.stop_req, 10000)) {
+        ok = false;
+        break;
+      }
+      received += take;
+      uint8_t ack[tcp_ack::kAckBytes] = {};
+      tcp_ack::encodeAck(ack, seq, received);
+      if (!camSendAll(fd, ack, sizeof(ack), g_cam_stream.stop_req)) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) {
+      if (!g_cam_stream.stop_req.load()) g_cam_stream.transport_failed.store(true);
+      break;
+    }
+
+    uint16_t w = 0, h = 0;
+    uint16_t* pixels = image_screensaver_decode_picture(jpeg.data(), jpeg.size(), 0, 0, w, h);
+    if (pixels && w > 0 && h > 0) {
+      std::lock_guard<std::mutex> lock(g_cam_stream.mu);
+      if (g_cam_stream.pending_pixels) std::free(g_cam_stream.pending_pixels);
+      g_cam_stream.pending_pixels = pixels;
+      g_cam_stream.pending_w = w;
+      g_cam_stream.pending_h = h;
+      g_cam_stream.pending_ready = true;
+      g_cam_stream.status_error = false;
+      if (g_cam_stream.keep_jpeg.load()) {
+        const uint32_t now = millis();
+        if (!g_cam_stream.kept_jpeg || now - g_cam_stream.kept_at_ms >= 3000) {
+          uint8_t* copy = static_cast<uint8_t*>(std::malloc(jpeg.size()));
+          if (copy) {
+            std::memcpy(copy, jpeg.data(), jpeg.size());
+            std::free(g_cam_stream.kept_jpeg);
+            g_cam_stream.kept_jpeg = copy;
+            g_cam_stream.kept_len = jpeg.size();
+            g_cam_stream.kept_at_ms = now;
+          }
+        }
+      }
+    } else if (pixels) {
+      std::free(pixels);
+    }
+  }
+
+  close(fd);
+  g_cam_stream.active.store(false);
+}
+
+}  // namespace
+
+bool camera_stream_start(const char* url, uint32_t, bool, uint16_t, uint16_t) {
+  camera_stream_stop();
+  std::string host, token;
+  uint16_t port = 0;
+  if (!parseCamTcpUrl(url, host, port, token)) {
+    std::fprintf(stderr, "[CameraStream] Unsupported camera URL: %s\n", url ? url : "(null)");
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_cam_stream.mu);
+    if (g_cam_stream.pending_pixels) {
+      std::free(g_cam_stream.pending_pixels);
+      g_cam_stream.pending_pixels = nullptr;
+    }
+    g_cam_stream.pending_ready = false;
+    g_cam_stream.status_error = false;
+  }
+  g_cam_stream.stop_req.store(false);
+  g_cam_stream.transport_failed.store(false);
+  g_cam_stream.first_frame_ms.store(0);
+  g_cam_stream.active.store(true);
+  g_cam_stream.worker = std::thread(camStreamWorker, std::move(host), port, std::move(token));
+  return true;
+}
+
+void camera_stream_keep_jpeg(bool keep) {
+  g_cam_stream.keep_jpeg.store(keep);
+  if (!keep) {
+    std::lock_guard<std::mutex> lock(g_cam_stream.mu);
+    std::free(g_cam_stream.kept_jpeg);
+    g_cam_stream.kept_jpeg = nullptr;
+    g_cam_stream.kept_len = 0;
+  }
+}
+
+bool camera_stream_take_kept_jpeg(uint8_t*& jpeg, size_t& bytes) {
+  std::lock_guard<std::mutex> lock(g_cam_stream.mu);
+  if (!g_cam_stream.kept_jpeg || g_cam_stream.kept_len == 0) {
+    jpeg = nullptr;
+    bytes = 0;
+    return false;
+  }
+  jpeg = g_cam_stream.kept_jpeg;
+  bytes = g_cam_stream.kept_len;
+  g_cam_stream.kept_jpeg = nullptr;
+  g_cam_stream.kept_len = 0;
+  return true;
+}
+
+void camera_stream_stop() {
+  g_cam_stream.stop_req.store(true);
+  if (g_cam_stream.worker.joinable()) {
+    g_cam_stream.worker.join();
+  }
+  g_cam_stream.active.store(false);
+  std::lock_guard<std::mutex> lock(g_cam_stream.mu);
+  if (g_cam_stream.pending_pixels) {
+    std::free(g_cam_stream.pending_pixels);
+    g_cam_stream.pending_pixels = nullptr;
+  }
+  g_cam_stream.pending_ready = false;
+}
+
+void camera_stream_process_ui(lv_obj_t* image, lv_obj_t* status_label) {
+  uint16_t* new_pixels = nullptr;
+  uint16_t new_w = 0, new_h = 0;
+  std::string status_text;
+  bool status_error = false;
+  bool status_dirty = false;
+  {
+    std::lock_guard<std::mutex> lock(g_cam_stream.mu);
+    if (g_cam_stream.pending_ready) {
+      new_pixels = g_cam_stream.pending_pixels;
+      new_w = g_cam_stream.pending_w;
+      new_h = g_cam_stream.pending_h;
+      g_cam_stream.pending_pixels = nullptr;
+      g_cam_stream.pending_ready = false;
+    }
+    if (g_cam_stream.status_dirty) {
+      status_text = g_cam_stream.status_text;
+      status_error = g_cam_stream.status_error;
+      status_dirty = true;
+      g_cam_stream.status_dirty = false;
+    } else {
+      status_error = g_cam_stream.status_error;
+    }
+  }
+
+  if (new_pixels) {
+    if (image) {
+      lv_image_cache_drop(&g_cam_stream.shown_dsc);
+      std::free(g_cam_stream.shown_pixels);
+      g_cam_stream.shown_pixels = new_pixels;
+      std::memset(&g_cam_stream.shown_dsc, 0, sizeof(g_cam_stream.shown_dsc));
+      g_cam_stream.shown_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+      g_cam_stream.shown_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+      g_cam_stream.shown_dsc.header.w = new_w;
+      g_cam_stream.shown_dsc.header.h = new_h;
+      g_cam_stream.shown_dsc.header.stride = static_cast<uint32_t>(new_w) * 2u;
+      g_cam_stream.shown_dsc.data_size = static_cast<uint32_t>(new_w) * new_h * 2u;
+      g_cam_stream.shown_dsc.data = reinterpret_cast<const uint8_t*>(g_cam_stream.shown_pixels);
+      lv_image_set_src(image, &g_cam_stream.shown_dsc);
+      lv_obj_remove_flag(image, LV_OBJ_FLAG_HIDDEN);
+      lv_obj_invalidate(image);
+      if (g_cam_stream.first_frame_ms.load() == 0) {
+        g_cam_stream.first_frame_ms.store(millis());
+      }
+      if (status_label && !status_error) {
+        lv_obj_add_flag(status_label, LV_OBJ_FLAG_HIDDEN);
+      }
+    } else {
+      std::free(new_pixels);
+    }
+  }
+
+  if (status_dirty && status_label) {
+    if (!status_text.empty()) {
+      lv_label_set_text(status_label, status_text.c_str());
+      lv_obj_remove_flag(status_label, LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(status_label, LV_OBJ_FLAG_HIDDEN);
+    }
+  }
+}
+
+void camera_stream_set_external_status(const char* text, bool error) {
+  std::lock_guard<std::mutex> lock(g_cam_stream.mu);
+  g_cam_stream.status_text = text ? text : "";
+  g_cam_stream.status_error = error;
+  g_cam_stream.status_dirty = true;
+}
+
+bool camera_stream_status_is_error() {
+  std::lock_guard<std::mutex> lock(g_cam_stream.mu);
+  return g_cam_stream.status_error;
+}
+
+bool camera_stream_is_active() { return g_cam_stream.active.load(); }
+uint32_t camera_stream_first_frame_ms() { return g_cam_stream.first_frame_ms.load(); }
+bool camera_stream_take_transport_failure() { return g_cam_stream.transport_failed.exchange(false); }
 bool camera_stream_debug_pause(uint32_t) { return false; }
 
 bool energy_request_period(const char*, bool) { return false; }

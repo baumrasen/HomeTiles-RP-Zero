@@ -1204,7 +1204,7 @@ struct LocaleProfile {
   // unavailable, unknown.
   const char* vacuum_states[8];
   // The Power flow tile (types/power_flow), PowerFlowLabel order.
-  const char* power_flow_labels[9];
+  const char* power_flow_labels[16];
   // The Buffer tank tile (types/buffer_tank), BufferTankLabel order.
   const char* buffer_tank_labels[6];
 
@@ -1287,8 +1287,16 @@ enum class PowerFlowLabel : uint8_t {
   ShowHeader,
   ShowCard,
   InvertSign,
+  ExtendedStyle,
+  GridExportPower,
+  SolarSecondaryPower,
+  NodePv,
+  NodeGrid,
+  NodeHome,
+  NodeBattery,
   Count,
 };
+static_assert(static_cast<int>(PowerFlowLabel::Count) == 16, "LocaleProfile::power_flow_labels size");
 // Index into LocaleProfile::buffer_tank_labels.
 enum class BufferTankLabel : uint8_t {
   Type,
@@ -1300,6 +1308,26 @@ enum class BufferTankLabel : uint8_t {
   Count,
 };
 static_assert(static_cast<int>(BufferTankLabel::Count) == 6, "LocaleProfile::buffer_tank_labels size");
+
+enum class DualGraphLabel : uint8_t {
+  Type = 0,
+  Sensor1,
+  Unit1,
+  Sensor2,
+  Unit2,
+  Count,
+};
+
+enum class EnergyChartLabel : uint8_t {
+  Type = 0,
+  GridIn,
+  GridOut,
+  Pv,
+  LegendGridIn,
+  LegendPv,
+  LegendGridOut,
+  Count,
+};
 // Index into LocaleProfile::calendar_labels.
 enum class CalendarLabel : uint8_t {
   TypeCalendar,
@@ -1421,6 +1449,8 @@ const char* weather_tomorrow_label(const char* language_code);
 const char* weather_sensor_label(const char* language_code, uint8_t index);
 const char* power_flow_label(const char* language_code, PowerFlowLabel label);
 const char* buffer_tank_label(const char* language_code, BufferTankLabel label);
+const char* dual_graph_label(const char* language_code, DualGraphLabel label);
+const char* energy_chart_label(const char* language_code, EnergyChartLabel label);
 const char* vacuum_label(const char* language_code, VacuumLabel label);
 // A Home Assistant vacuum state ("cleaning", ...) as shown; an unknown one as
 // "unknown".

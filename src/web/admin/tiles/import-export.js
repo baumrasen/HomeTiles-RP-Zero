@@ -1147,11 +1147,22 @@
       fd.append('flow_entities', tile.flow_entities || '');
       const bits = Number(tile.key_code) || 0;
       for (const [name, bit] of POWER_FLOW_OPTIONS) fd.append(name, (bits & bit) ? '1' : '0');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
     } else if (safeType === 31) {
       fd.append('buffer_level_entity', tile.sensor_entity || '');
       fd.append('sensor_entity', tile.sensor_entity || '');
       fd.append('flow_entities', tile.flow_entities || '');
       fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
+    } else if (safeType === 32) {
+      fd.append('dual_sensor1_entity', tile.sensor_entity || '');
+      fd.append('sensor_entity', tile.sensor_entity || '');
+      fd.append('dual_sensor2_entity', String(tile.flow_entities || '').split('\n')[0] || '');
+      fd.append('flow_entities', tile.flow_entities || '');
+      fd.append('dual_unit1', tile.sensor_unit || '');
+      fd.append('dual_unit2', tile.scene_alias || '');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
+    } else if (safeType === 33) {
+      fd.append('flow_entities', tile.flow_entities || '');
     } else if (safeType === MEDIA_TILE_TYPE) {
       fd.append('media_entity', tile.sensor_entity || tile.media_entity || '');
       fd.append('media_layout', Number(tile.sensor_display_mode) === 1 ? '1' : '0');

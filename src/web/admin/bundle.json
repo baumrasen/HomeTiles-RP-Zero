@@ -51,6 +51,8 @@
     "src/types/energy/admin.js",
     "src/types/power_flow/admin.js",
     "src/types/buffer_tank/admin.js",
+    "src/types/dual_graph/admin.js",
+    "src/types/energy_chart/admin.js",
     "src/types/weather/admin-icons.js",
     "src/types/weather/admin.js",
     "src/types/scene/admin.js",

@@ -6,7 +6,8 @@ namespace {
 
 // The node pickers, each one line of Tile::flow_entities (power_flow::Role).
 const char* const kNodeFields[power_flow::kRoleCount] = {
-    "flow_pv_entity", "flow_grid_entity", "flow_battery_entity", "flow_battery_charge_entity", "flow_home_entity"};
+    "flow_pv_entity", "flow_grid_entity", "flow_battery_entity", "flow_battery_charge_entity",
+    "flow_home_entity", "flow_grid_export_entity", "flow_pv_secondary_entity"};
 
 struct OptionField {
   const char* name;
@@ -15,7 +16,8 @@ struct OptionField {
 const OptionField kOptionFields[] = {{"flow_header", kFlowHeaderBit},
                                      {"flow_no_card", kFlowNoCardBit},
                                      {"flow_grid_invert", kFlowGridInvertBit},
-                                     {"flow_battery_invert", kFlowBatteryInvertBit}};
+                                     {"flow_battery_invert", kFlowBatteryInvertBit},
+                                     {"flow_extended", kFlowExtendedBit}};
 
 bool arg_on(WebServer& server, const char* name) {
   const String value = server.arg(name);
@@ -57,5 +59,12 @@ void apply_power_flow_fields_from_request(WebServer& server, Tile& tile) {
     } else {
       tile.key_code &= static_cast<uint8_t>(~option.bit);
     }
+  }
+
+  if (server.hasArg("sensor_value_font")) {
+    const int raw = server.arg("sensor_value_font").toInt();
+    tile.sensor_value_font = (raw >= 1 && raw <= SENSOR_VALUE_FONT_MAX)
+                                 ? static_cast<uint8_t>(raw)
+                                 : 0;
   }
 }

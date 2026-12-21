@@ -4987,14 +4987,21 @@ static void apply_tile_graph_history(const char* target_entity, const char* payl
       // Calculate min/max for range
       float min_v = 0.0f, max_v = 0.0f;
       bool has_range = false;
-      for (float v : values) {
-        if (!isfinite(v)) continue;
-        if (!has_range) {
-          min_v = max_v = v;
-          has_range = true;
-        } else {
-          if (v < min_v) min_v = v;
-          if (v > max_v) max_v = v;
+      if (w.look && w.gauge_max > w.gauge_min) {
+        // Combined bar + graph mode: lock graph Y-axis to the bar's exact min..max scale.
+        min_v = w.gauge_min;
+        max_v = w.gauge_max;
+        has_range = true;
+      } else {
+        for (float v : values) {
+          if (!isfinite(v)) continue;
+          if (!has_range) {
+            min_v = max_v = v;
+            has_range = true;
+          } else {
+            if (v < min_v) min_v = v;
+            if (v > max_v) max_v = v;
+          }
         }
       }
 

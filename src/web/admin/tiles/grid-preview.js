@@ -1149,6 +1149,16 @@
       } else {
         el.querySelectorAll(':scope > .buffer-tank-preview').forEach(node => node.remove());
       }
+      if (previewKind === 'dual_graph' && typeof applyDualGraphPreview === 'function') {
+        applyDualGraphPreview(el, tile, sensorMeta);
+      } else {
+        el.querySelectorAll(':scope > .dual-graph-preview').forEach(node => node.remove());
+      }
+      if (previewKind === 'energy_chart' && typeof applyEnergyChartPreview === 'function') {
+        applyEnergyChartPreview(el, tile);
+      } else {
+        el.querySelectorAll(':scope > .energy-chart-preview').forEach(node => node.remove());
+      }
       if (typeof applyTileRulesTint === 'function') {
         applyTileRulesTint(el, typeValue, tile.icon_colors, tile.sensor_entity || '', sensorMeta);
       }

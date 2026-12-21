@@ -938,7 +938,11 @@ bool showing() { return false; }
 }  // namespace assist_card
 
 namespace status_menu {
-void open(Tab) {}
+void open(Tab tab) {
+  if (g_hooks.on_status_menu_open) {
+    g_hooks.on_status_menu_open(static_cast<uint8_t>(tab));
+  }
+}
 }  // namespace status_menu
 
 bool viewNavigationOpenTarget(const char* target, uint16_t) {

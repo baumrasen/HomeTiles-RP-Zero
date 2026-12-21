@@ -37,7 +37,11 @@ enum TileType : uint8_t {
   // Voice timers (types/timer): no entity, the panel's Home Assistant timers.
   TILE_TIMER = 30,
   // Thermal buffer tank (types/buffer_tank): charge level + 3..4 temperature sensors.
-  TILE_BUFFER_TANK = 31
+  TILE_BUFFER_TANK = 31,
+  // Dual-axis 24h sensor graph (types/dual_graph): two sensors plotted together.
+  TILE_DUAL_GRAPH = 32,
+  // HA-style stacked hourly energy bar chart (types/energy_chart): grid in, grid out, PV.
+  TILE_ENERGY_CHART = 33
 };
 
 static constexpr bool isRetiredTileType(TileType type) {

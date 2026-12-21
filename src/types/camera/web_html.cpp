@@ -66,7 +66,7 @@ void append_camera_fields_html(String& html, const String& tab_id) {
   appendHtmlEscaped(html, tr.screensaver_picture_every);
   html += R"html(</label><input type="number" id=")html";
   html += tab_id;
-  html += R"html(_camera_every" min="3" max="60" step="1" value="10"></div>
+  html += R"html(_camera_every" min="3" max="43200" step="1" value="10"></div>
               <label class="tile-radius-control camera-transparency-control"><span>)html";
   appendHtmlEscaped(html, tr.camera_head_transparency);
   html += R"html(</span><input type="range" id=")html";

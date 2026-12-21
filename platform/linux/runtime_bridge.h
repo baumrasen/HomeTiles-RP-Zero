@@ -49,6 +49,7 @@ struct WebAdminRuntimeHooks {
   std::function<void(uint16_t folder_id)> on_folder_switch;
   std::function<void()> on_mqtt_reconfigure;
   std::function<void()> on_restart;
+  std::function<void(uint8_t tab)> on_status_menu_open;
   BridgeWorker* bridge = nullptr;
   LinkPairingManager* pairing = nullptr;
 };

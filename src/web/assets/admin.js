@@ -9197,16 +9197,34 @@ async function saveGestureEdge(select) {
       });
     }
     // Power flow: the node sensors and the options (types/power_flow).
-    for (const field of ['flow_pv_entity', 'flow_grid_entity', 'flow_battery_entity', 'flow_battery_charge_entity',
-                         'flow_home_entity', 'flow_header', 'flow_card', 'flow_grid_invert', 'flow_battery_invert']) {
+    for (const field of ['flow_pv_entity', 'flow_pv_secondary_entity', 'flow_grid_entity', 'flow_grid_export_entity',
+                         'flow_battery_entity', 'flow_battery_charge_entity', 'flow_home_entity',
+                         'flow_header', 'flow_card', 'flow_grid_invert', 'flow_battery_invert',
+                         'flow_extended', 'flow_value_font']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
         if (field === 'flow_header') powerFlowHeaderTitle(prefix);
+        if (field === 'flow_extended' && typeof syncPowerFlowExtendedVisibility === 'function') {
+          syncPowerFlowExtendedVisibility(prefix);
+        }
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });
     }
     // Buffer tank: charge level, 3..4 temperature sensors, and value font size (types/buffer_tank).
     for (const field of ['buffer_level_entity', 'buffer_temp1_entity', 'buffer_temp2_entity',
                          'buffer_temp3_entity', 'buffer_temp4_entity', 'buffer_tank_value_font']) {
+      bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
+        updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+      });
+    }
+    // Dual graph: two sensors, units, and value font size (types/dual_graph).
+    for (const field of ['dual_sensor1_entity', 'dual_sensor2_entity', 'dual_unit1',
+                         'dual_unit2', 'dual_value_font']) {
+      bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
+        updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+      });
+    }
+    // Energy chart: grid import, grid export, PV production (types/energy_chart).
+    for (const field of ['energy_chart_grid_in', 'energy_chart_grid_out', 'energy_chart_pv']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });
@@ -9853,6 +9871,7 @@ async function saveGestureEdge(select) {
       applyPowerFlowPreview(tileElem, {
         flow_entities: powerFlowRecordFromInputs(prefix),
         key_code: powerFlowOptionsFromInputs(prefix),
+        sensor_value_font: Number(document.getElementById(prefix + '_flow_value_font')?.value || 0),
         span_w: tileSpan('span_w'),
         span_h: tileSpan('span_h'),
         title,
@@ -9872,6 +9891,23 @@ async function saveGestureEdge(select) {
       }, sensorMetaCache);
     } else {
       tileElem.querySelectorAll(':scope > .buffer-tank-preview').forEach(node => node.remove());
+    }
+    if (previewKind === 'dual_graph' && typeof applyDualGraphPreview === 'function') {
+      applyDualGraphPreview(tileElem, {
+        sensor_entity: String(document.getElementById(prefix + '_dual_sensor1_entity')?.value || '').trim(),
+        flow_entities: String(document.getElementById(prefix + '_dual_sensor2_entity')?.value || '').trim(),
+        sensor_unit: String(document.getElementById(prefix + '_dual_unit1')?.value || '').trim(),
+        scene_alias: String(document.getElementById(prefix + '_dual_unit2')?.value || '').trim(),
+        sensor_value_font: Number(document.getElementById(prefix + '_dual_value_font')?.value || 0),
+        title
+      }, sensorMetaCache);
+    } else {
+      tileElem.querySelectorAll(':scope > .dual-graph-preview').forEach(node => node.remove());
+    }
+    if (previewKind === 'energy_chart' && typeof applyEnergyChartPreview === 'function') {
+      applyEnergyChartPreview(tileElem, { title });
+    } else {
+      tileElem.querySelectorAll(':scope > .energy-chart-preview').forEach(node => node.remove());
     }
     if (typeof applyTileRulesTint === 'function' && typeof collectIconColorRecord === 'function' &&
         typeof iconColorOwnEntity === 'function') {
@@ -11630,11 +11666,22 @@ async function saveGestureEdge(select) {
       fd.append('flow_entities', tile.flow_entities || '');
       const bits = Number(tile.key_code) || 0;
       for (const [name, bit] of POWER_FLOW_OPTIONS) fd.append(name, (bits & bit) ? '1' : '0');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
     } else if (safeType === 31) {
       fd.append('buffer_level_entity', tile.sensor_entity || '');
       fd.append('sensor_entity', tile.sensor_entity || '');
       fd.append('flow_entities', tile.flow_entities || '');
       fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
+    } else if (safeType === 32) {
+      fd.append('dual_sensor1_entity', tile.sensor_entity || '');
+      fd.append('sensor_entity', tile.sensor_entity || '');
+      fd.append('dual_sensor2_entity', String(tile.flow_entities || '').split('\n')[0] || '');
+      fd.append('flow_entities', tile.flow_entities || '');
+      fd.append('dual_unit1', tile.sensor_unit || '');
+      fd.append('dual_unit2', tile.scene_alias || '');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
+    } else if (safeType === 33) {
+      fd.append('flow_entities', tile.flow_entities || '');
     } else if (safeType === MEDIA_TILE_TYPE) {
       fd.append('media_entity', tile.sensor_entity || tile.media_entity || '');
       fd.append('media_layout', Number(tile.sensor_display_mode) === 1 ? '1' : '0');
@@ -12871,6 +12918,16 @@ async function saveGestureEdge(select) {
         applyBufferTankPreview(el, tile, sensorMeta);
       } else {
         el.querySelectorAll(':scope > .buffer-tank-preview').forEach(node => node.remove());
+      }
+      if (previewKind === 'dual_graph' && typeof applyDualGraphPreview === 'function') {
+        applyDualGraphPreview(el, tile, sensorMeta);
+      } else {
+        el.querySelectorAll(':scope > .dual-graph-preview').forEach(node => node.remove());
+      }
+      if (previewKind === 'energy_chart' && typeof applyEnergyChartPreview === 'function') {
+        applyEnergyChartPreview(el, tile);
+      } else {
+        el.querySelectorAll(':scope > .energy-chart-preview').forEach(node => node.remove());
       }
       if (typeof applyTileRulesTint === 'function') {
         applyTileRulesTint(el, typeValue, tile.icon_colors, tile.sensor_entity || '', sensorMeta);
@@ -18174,27 +18231,22 @@ function maybeFillTitleFromSensor(tab) {
     let body = '';
     if (mode === 3 || mode === 4) body = sensorLookLevel(box, end, fraction, mode === 4, colorOf);
     else if (mode === 15) {
-      const gap = 10;
-      const barW = Math.max(28, Math.min(72, Math.min(box.w * 0.5, Math.round(box.w * 0.28))));
-      const barBox = {w: barW, h: box.h, r: Math.max(0, Math.min(box.r, barW / 2, box.h / 2))};
-      const gx = barW + gap;
-      const gw = Math.max(12, box.w - gx);
-      const gr = Math.max(0, Math.min(box.r, gw / 2, box.h / 2));
       const gClip = 'slg' + (++sensorLookClipSeq);
-      const pts = [0.58, 0.55, 0.52, 0.60, 0.66, 0.62, 0.54, 0.48, 0.45];
+      const base = Number.isFinite(value) ? fraction : 0.6;
+      const deltas = [-0.08, -0.05, -0.03, -0.06, -0.02, 0.03, 0.01, -0.01, 0];
+      const pts = deltas.map(d => Math.max(0.02, Math.min(0.98, base + d)));
       const linePts = pts.map((p, i) => {
-        const px = gx + (gw * i) / (pts.length - 1);
+        const px = (box.w * i) / (pts.length - 1);
         const py = box.h * (1 - p);
         return `${sensorLookNum(px)},${sensorLookNum(py)}`;
       });
-      const areaD = `M ${sensorLookNum(gx)} ${sensorLookNum(box.h)} L ${linePts.join(' L ')} L ${sensorLookNum(gx + gw)} ${sensorLookNum(box.h)} Z`;
+      const areaD = `M 0 ${sensorLookNum(box.h)} L ${linePts.join(' L ')} L ${sensorLookNum(box.w)} ${sensorLookNum(box.h)} Z`;
       const lineD = `M ${linePts.join(' L ')}`;
-      body = sensorLookLevel(barBox, end, fraction, true, colorOf) +
-        `<defs><clipPath id="${gClip}"><rect x="${sensorLookNum(gx)}" y="0" width="${sensorLookNum(gw)}" height="${sensorLookNum(box.h)}" rx="${sensorLookNum(gr)}"/></clipPath></defs>` +
-        `<rect x="${sensorLookNum(gx)}" y="0" width="${sensorLookNum(gw)}" height="${sensorLookNum(box.h)}" rx="${sensorLookNum(gr)}" fill="${colorOf(false, 0.5)}"/>` +
+      body = sensorLookLevel(box, end, fraction, true, colorOf) +
+        `<defs><clipPath id="${gClip}"><rect x="0" y="0" width="${sensorLookNum(box.w)}" height="${sensorLookNum(box.h)}" rx="${sensorLookNum(box.r)}"/></clipPath></defs>` +
         `<g clip-path="url(#${gClip})">` +
-          `<path d="${areaD}" fill="${colorOf(true, fraction)}" fill-opacity="0.22"/>` +
-          `<path d="${lineD}" fill="none" stroke="${colorOf(true, fraction)}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>` +
+          `<path d="${areaD}" fill="#FFFFFF" fill-opacity="0.16"/>` +
+          `<path d="${lineD}" fill="none" stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>` +
         `</g>`;
     }
     else if (mode === 5 || mode === 6) body = sensorLookStripes(box, m, fraction, mode === 6, colorOf);
@@ -18729,11 +18781,11 @@ function maybeFillTitleFromEnergy(tab) {
   // in Home Assistant's order; lines after the five pickers are kept.
   const POWER_FLOW_TILE_TYPE = 28;
   const POWER_FLOW_FIELDS = Object.freeze(['flow_pv_entity', 'flow_grid_entity', 'flow_battery_entity',
-    'flow_battery_charge_entity', 'flow_home_entity']);
+    'flow_battery_charge_entity', 'flow_home_entity', 'flow_grid_export_entity', 'flow_pv_secondary_entity']);
   // key_code bits (tile_config.h kFlow*Bit); the card checkbox is the
   // inverse of the stored "no card" bit.
   const POWER_FLOW_OPTIONS = Object.freeze([['flow_header', 1], ['flow_no_card', 2], ['flow_grid_invert', 4],
-    ['flow_battery_invert', 8]]);
+    ['flow_battery_invert', 8], ['flow_extended', 16]]);
 
   function powerFlowLines(record) {
     return String(record || '').split('\n');
@@ -18755,7 +18807,19 @@ function maybeFillTitleFromEnergy(tab) {
     if (document.getElementById(tab + '_flow_card')?.checked === false) bits |= 2;
     if (document.getElementById(tab + '_flow_grid_invert')?.checked) bits |= 4;
     if (document.getElementById(tab + '_flow_battery_invert')?.checked) bits |= 8;
+    if (document.getElementById(tab + '_flow_extended')?.checked) bits |= 16;
     return bits;
+  }
+
+  function syncPowerFlowExtendedVisibility(tab) {
+    const on = !!document.getElementById(tab + '_flow_extended')?.checked;
+    const container = document.getElementById(tab + '_power_flow_fields');
+    const root = container ? container.closest('.tile-editor, .editor-panel, form, body') || document : document;
+    root.querySelectorAll('.flow-extended-only').forEach(el => {
+      if (el.querySelector('[id^="' + tab + '_flow_"]')) {
+        el.style.display = on ? '' : 'none';
+      }
+    });
   }
 
   function powerFlowSetOptions(tab, bits) {
@@ -18764,6 +18828,8 @@ function maybeFillTitleFromEnergy(tab) {
     set('flow_card', (bits & 2) === 0);
     set('flow_grid_invert', (bits & 4) !== 0);
     set('flow_battery_invert', (bits & 8) !== 0);
+    set('flow_extended', (bits & 16) !== 0);
+    syncPowerFlowExtendedVisibility(tab);
   }
 
   function loadPowerFlowFields(tab, data) {
@@ -18779,12 +18845,19 @@ function maybeFillTitleFromEnergy(tab) {
     // option fields.
     powerFlowSetOptions(tab, data && Object.prototype.hasOwnProperty.call(data, 'flow_header')
       ? powerFlowOptionBits(data) : (Number(data?.key_code) || 0));
+    const fontEl = document.getElementById(tab + '_flow_value_font');
+    if (fontEl) {
+      fontEl.value = (data?.sensor_value_font !== undefined && data?.sensor_value_font !== null)
+        ? String(data.sensor_value_font) : '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
   }
 
   function savePowerFlowFields(tab, formData) {
     formData.append('flow_entities', powerFlowRecordFromInputs(tab));
     const bits = powerFlowOptionsFromInputs(tab);
     for (const [name, bit] of POWER_FLOW_OPTIONS) formData.append(name, (bits & bit) ? '1' : '0');
+    formData.append('sensor_value_font', document.getElementById(tab + '_flow_value_font')?.value || '0');
   }
 
   function resetPowerFlowFields(tab) {
@@ -18795,6 +18868,11 @@ function maybeFillTitleFromEnergy(tab) {
       if (input) input.value = '';
     }
     powerFlowSetOptions(tab, 0);
+    const fontEl = document.getElementById(tab + '_flow_value_font');
+    if (fontEl) {
+      fontEl.value = '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
   }
 
   // "Show title and icon" with an empty title puts the type's name in, like
@@ -18913,12 +18991,12 @@ function maybeFillTitleFromEnergy(tab) {
     const pos = v => v > 0 ? v : 0;
     const solar = input.hasPv ? pos(input.pv) : 0;
     const gridIn = input.hasGrid ? pos(input.grid) : 0;
-    const gridOut = input.hasGrid ? pos(-input.grid) : 0;
+    const gridOut = input.hasGridExport ? pos(input.gridExport) : (input.hasGrid ? pos(-input.grid) : 0);
     const batOut = input.hasBattery ? pos(input.battery) : 0;
     const batIn = input.hasBattery ? pos(-input.battery) : 0;
-    const pvGrid = Math.min(solar, gridOut);
-    const batGrid = Math.min(batOut, gridOut - pvGrid);
-    const solarLeft = solar - pvGrid;
+    const pvGrid = input.hasGridExport ? (input.hasPv ? gridOut : 0) : Math.min(solar, gridOut);
+    const batGrid = input.hasGridExport ? 0 : Math.min(batOut, gridOut - pvGrid);
+    const solarLeft = pos(solar - pvGrid);
     const pvBattery = Math.min(solarLeft, batIn);
     const gridBattery = Math.min(gridIn, pos(batIn - pvBattery));
     const pvHome = solarLeft - pvBattery;
@@ -18934,7 +19012,7 @@ function maybeFillTitleFromEnergy(tab) {
         batHome: idle(batHome), batGrid: idle(gridToBattery ? gridBattery : batGrid) },
       gridToBattery,
       home: input.hasHome ? pos(input.home) : pvHome + gridHome + batHome,
-      homeKnown: input.hasHome || input.hasPv || input.hasGrid || input.hasBattery,
+      homeKnown: input.hasHome || input.hasPv || input.hasGrid || input.hasGridExport || input.hasBattery,
       homeSource,
     };
   }
@@ -19018,17 +19096,158 @@ function maybeFillTitleFromEnergy(tab) {
     if (!onCard) el.style.setProperty('--tile-border-tint', 'transparent');
 
     const lines = powerFlowLines(tile?.flow_entities);
-    const entity = { pv: lines[0] || '', grid: lines[1] || '', bat: lines[2] || '', charge: lines[3] || '', home: lines[4] || '' };
+    const entity = { pv: lines[0] || '', grid: lines[1] || '', bat: lines[2] || '', charge: lines[3] || '',
+      home: lines[4] || '', gridExport: lines[5] || '', pvSecondary: lines[6] || '' };
     const values = meta?.values || {}, units = meta?.units || {}, icons = meta?.icons || {};
     const watts = id => {
       if (!id) return null;
       const n = powerFlowNumber(values[id]);
       return n === null ? null : n * powerFlowUnitFactor(units[id]);
     };
-    const pv = watts(entity.pv), grid = watts(entity.grid), bat = watts(entity.bat), home = watts(entity.home);
-    const input = { hasPv: pv !== null, hasGrid: grid !== null, hasBattery: bat !== null, hasHome: home !== null,
-      pv: pv || 0, grid: ((bits & 4) ? -1 : 1) * (grid || 0), battery: ((bits & 8) ? -1 : 1) * (bat || 0), home: home || 0 };
+    const pv = watts(entity.pv), pvSec = watts(entity.pvSecondary), grid = watts(entity.grid),
+      gridExp = watts(entity.gridExport), bat = watts(entity.bat), home = watts(entity.home);
+    const input = { hasPv: pv !== null, hasGrid: grid !== null, hasGridExport: !!entity.gridExport && gridExp !== null,
+      hasBattery: bat !== null, hasHome: home !== null,
+      pv: pv || 0, grid: ((bits & 4) ? -1 : 1) * (grid || 0), gridExport: gridExp || 0,
+      battery: ((bits & 8) ? -1 : 1) * (bat || 0), home: home || 0 };
     const flows = powerFlowCompute(input);
+
+    if ((bits & 16) !== 0) {
+      const light = panelLight();
+      const cardHex = String(rootStyle.getPropertyValue('--tile-card') || '').trim() || (light ? '#FFFFFF' : '#1A1A1A');
+      const idle = !light ? '#3C3C3C' : onCard ? '#DCDEE2' : '#CDD0D5';
+      const text = panelRoleHex('text', light ? '#1A1A1A' : '#FFFFFF');
+      const muted = light ? '#6B7280' : '#9CA3AF';
+      const labels = typeof POWER_FLOW_NODE_LABELS !== 'undefined' ? POWER_FLOW_NODE_LABELS
+        : { pv: 'PV', grid: 'Grid', home: 'Home', battery: 'Battery' };
+      const shown = { pv: !!entity.pv, grid: !!(entity.grid || entity.gridExport),
+        battery: !!(entity.bat || entity.charge), home: Object.values(entity).some(Boolean) };
+      const top = (bits & 1) ? 40 : 8;
+      const lblH = 24, edgeX = 22;
+      const availH = Math.max(80, height - top - lblH * 2 - 12);
+      const R = Math.max(shown.battery ? 28 : 36, Math.min(shown.battery ? 62 : 82,
+        shown.battery ? Math.min(availH * 0.19, (width - edgeX * 2) * 0.145)
+          : Math.min(availH * 0.275, (width - edgeX * 2) * 0.155)));
+      const ox = width * 0.5;
+      const pvY = top + lblH + R + 4;
+      const botY = height - lblH - R - 6;
+      const sideY = shown.battery ? (pvY + botY) * 0.5 : botY;
+      const pos = { pv: [ox, pvY], grid: [edgeX + R, sideY], home: [width - edgeX - R, sideY], battery: [ox, botY] };
+      const r = n => Math.round(n);
+      const makeCurve = (from, to, dir, laneY, stemDx) => {
+        const sx = from[0] + dir * stemDx;
+        const dy0 = Math.sqrt(Math.max(0, R * R - stemDx * stemDx));
+        const sy = from[1] + (laneY >= from[1] ? dy0 : -dy0);
+        const dy1 = laneY - to[1];
+        const dx1 = Math.sqrt(Math.max(0, R * R - dy1 * dy1));
+        const ex = to[0] - dir * dx1;
+        const sign = laneY >= sy ? 1 : -1;
+        const rad = Math.min(Math.abs(laneY - sy), Math.abs(ex - sx)) * 0.85;
+        const cx = sx + dir * rad, cy = laneY - sign * rad;
+        const d = 'M' + r(sx) + ' ' + r(sy) + ' L' + r(sx) + ' ' + r(cy) +
+          ' A' + r(rad) + ' ' + r(rad) + ' 0 0 ' + ((dir > 0) === (sign > 0) ? 0 : 1) + ' ' + r(cx) + ' ' + r(laneY) +
+          ' L' + r(ex) + ' ' + r(laneY);
+        const midX = cx + (dir > 0 ? -1 : 1) * rad * 0.707;
+        const midY = cy + (sign > 0 ? 1 : -1) * rad * 0.707;
+        return { d, mid: [midX, midY] };
+      };
+      const ghDy = R * 0.24, ghDx = Math.sqrt(Math.max(0, R * R - ghDy * ghDy));
+      const stem = R * 0.24, upperLane = sideY - R * 0.14, lowerLane = sideY + R * 0.42;
+      const paths = {
+        gridHome: { d: 'M' + r(pos.grid[0] + ghDx) + ' ' + r(sideY + ghDy) + ' L' + r(pos.home[0] - ghDx) + ' ' + r(sideY + ghDy),
+          mid: [ox, sideY + ghDy] },
+        pvBattery: { d: 'M' + r(ox) + ' ' + r(pvY + R) + ' L' + r(ox) + ' ' + r(botY - R), mid: [ox, (pvY + botY) * 0.5] },
+        pvHome: makeCurve(pos.pv, pos.home, 1, upperLane, stem),
+        pvGrid: makeCurve(pos.pv, pos.grid, -1, upperLane, stem),
+        batHome: makeCurve(pos.battery, pos.home, 1, lowerLane, stem),
+        batGrid: makeCurve(pos.battery, pos.grid, -1, lowerLane, stem),
+      };
+      const lineShown = { gridHome: shown.grid, pvBattery: shown.pv && shown.battery, pvHome: shown.pv,
+        pvGrid: shown.pv && shown.grid, batHome: shown.battery, batGrid: shown.battery && shown.grid };
+      const lineCol = { gridHome: POWER_FLOW_COLORS.grid, pvBattery: POWER_FLOW_COLORS.pv,
+        pvHome: POWER_FLOW_COLORS.pv, pvGrid: POWER_FLOW_COLORS.gridReturn,
+        batHome: POWER_FLOW_COLORS.batteryOut, batGrid: flows.gridToBattery ? POWER_FLOW_COLORS.grid : POWER_FLOW_COLORS.batteryOut };
+      let svg = '', html = '';
+      for (const pass of [false, true]) {
+        for (const name of Object.keys(paths)) {
+          const isLive = lineShown[name] && flows.watts[name] > 0;
+          if (!lineShown[name] || isLive !== pass) continue;
+          svg += '<path d="' + paths[name].d + '" fill="none" stroke="' + (pass ? lineCol[name] : idle) +
+            '" stroke-width="3" stroke-linecap="round"/>';
+          if (pass) {
+            svg += '<circle cx="' + r(paths[name].mid[0]) + '" cy="' + r(paths[name].mid[1]) + '" r="6" fill="' + lineCol[name] + '"/>';
+          }
+        }
+      }
+      const fmtP = (known, w, pre = '') => {
+        if (!known) return pre + '--';
+        const p = powerFlowPower(w);
+        return pre + p[0] + ' ' + p[1];
+      };
+      const fontChoiceMap = { 1: 20, 2: 24, 3: 32, 4: 40, 5: 28 };
+      const valPx = fontChoiceMap[Number(tile?.sensor_value_font)] || Math.max(13, Math.round(R * 0.27));
+      const iconPx = Math.max(18, Math.round(R * 0.42));
+      const capPx = 14;
+      const drawRing = (c, borderCol, caption, capAbove, innerHtml) => {
+        svg += '<circle cx="' + r(c[0]) + '" cy="' + r(c[1]) + '" r="' + r(R) + '" fill="' + cardHex +
+          '" stroke="' + borderCol + '" stroke-width="4"/>';
+        html += '<div style="position:absolute;left:' + r(c[0] - R) + 'px;top:' + r(c[1] - R) + 'px;width:' + r(2 * R) +
+          'px;height:' + r(2 * R) + 'px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:' +
+          text + ';font-size:' + valPx + 'px;line-height:1.1">' + innerHtml + '</div>';
+        const capTop = capAbove ? (c[1] - R - capPx - 6) : (c[1] + R + 4);
+        html += '<div style="position:absolute;left:' + r(c[0] - R - 12) + 'px;top:' + r(capTop) + 'px;width:' +
+          r(2 * R + 24) + 'px;text-align:center;font-size:' + capPx + 'px;color:' + muted + '">' + escapeHtml(caption) + '</div>';
+      };
+      if (shown.pv) {
+        const inner = (entity.pvSecondary ? '<div>' + escapeHtml(fmtP(pvSec !== null, pvSec)) + '</div>' : '') +
+          '<i class="mdi mdi-solar-power" style="font-size:' + iconPx + 'px;line-height:1"></i>' +
+          '<div>' + escapeHtml(fmtP(input.hasPv, pv)) + '</div>';
+        drawRing(pos.pv, POWER_FLOW_COLORS.pv, labels.pv, true, inner);
+      }
+      if (shown.grid) {
+        const inner = '<i class="mdi mdi-transmission-tower" style="font-size:' + iconPx + 'px;line-height:1"></i>' +
+          (entity.gridExport
+            ? '<div style="color:' + POWER_FLOW_COLORS.gridReturn + '">' + escapeHtml(fmtP(input.hasGridExport, gridExp, '\u2190 ')) + '</div>' +
+              '<div style="color:' + POWER_FLOW_COLORS.grid + '">' + escapeHtml(fmtP(input.hasGrid, Math.max(0, input.grid), '\u2192 ')) + '</div>'
+            : '<div style="color:' + (input.hasGrid && input.grid <= -POWER_FLOW_IDLE_WATTS ? POWER_FLOW_COLORS.gridReturn : POWER_FLOW_COLORS.grid) + '">' +
+              escapeHtml(fmtP(input.hasGrid, input.grid, input.grid <= -POWER_FLOW_IDLE_WATTS ? '\u2190 ' : '\u2192 ')) + '</div>');
+        drawRing(pos.grid, POWER_FLOW_COLORS.grid, labels.grid, false, inner);
+      }
+      if (shown.home) {
+        const homeKnown = entity.home ? input.hasHome : flows.homeKnown;
+        const inner = '<i class="mdi mdi-home" style="font-size:' + iconPx + 'px;line-height:1"></i>' +
+          '<div>' + escapeHtml(fmtP(homeKnown, flows.home)) + '</div>';
+        drawRing(pos.home, POWER_FLOW_COLORS.grid, labels.home, false, inner);
+        // Proportional PV share arc on Home ring
+        const totH = flows.watts.pvHome + flows.watts.gridHome + flows.watts.batHome;
+        if (totH >= POWER_FLOW_IDLE_WATTS && flows.watts.pvHome > 0) {
+          const share = Math.min(0.999, flows.watts.pvHome / totH);
+          const halfA = share * Math.PI;
+          const x1 = pos.home[0] + R * Math.cos(-halfA), y1 = pos.home[1] + R * Math.sin(-halfA);
+          const x2 = pos.home[0] + R * Math.cos(halfA), y2 = pos.home[1] + R * Math.sin(halfA);
+          svg += '<path d="M' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' A' + r(R) + ' ' + r(R) + ' 0 ' +
+            (share > 0.5 ? 1 : 0) + ' 1 ' + x2.toFixed(1) + ' ' + y2.toFixed(1) + '" fill="none" stroke="' +
+            POWER_FLOW_COLORS.pv + '" stroke-width="4"/>';
+        }
+      }
+      if (shown.battery) {
+        const charge = powerFlowNumber(values[entity.charge]);
+        const inner = '<i class="mdi mdi-battery" style="font-size:' + iconPx + 'px;line-height:1"></i>' +
+          '<div>' + escapeHtml(fmtP(input.hasBattery, bat)) + '</div>' +
+          (entity.charge ? '<div style="color:' + muted + '">' + (charge !== null ? escapeHtml(formatLocalizedNumber(charge, 0) + '%') : '--') + '</div>' : '');
+        drawRing(pos.battery, POWER_FLOW_COLORS.batteryOut, labels.battery, false, inner);
+      }
+      if ((bits & 1) && tile?.title) {
+        html += '<div style="position:absolute;left:20px;top:14px;width:' + r(width - 40) +
+          'px;font-size:' + L.valuePx + 'px;color:' + text + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
+          escapeHtml(tile.title) + '</div>';
+      }
+      el.insertAdjacentHTML('afterbegin', '<div class="power-flow-preview" style="position:absolute;left:0;top:0;width:' +
+        width.toFixed(2) + 'px;height:' + height.toFixed(2) + 'px;transform:scale(' + scale + ');transform-origin:0 0;' +
+        'pointer-events:none"><svg width="' + width.toFixed(2) + '" height="' + height.toFixed(2) +
+        '" style="position:absolute;left:0;top:0">' + svg + '</svg>' + html + '</div>');
+      return;
+    }
 
     const l = powerFlowLayout(width, height, L, (bits & 1) ? 2 * L.ring - L.insetY : 0);
     const light = panelLight();
@@ -19106,9 +19325,12 @@ function maybeFillTitleFromEnergy(tab) {
         '"></i>';
     };
     // `parts`: the amount and its unit ('' for none).
+    const fontChoiceMap = { 1: 20, 2: 24, 3: 32, 4: 40, 5: 28 };
+    const valFontPx = fontChoiceMap[Number(tile?.sensor_value_font)] || L.valuePx;
+    const valLinePx = Math.round(valFontPx * 1.22);
     const label = (x, w, cy, parts, align) => {
-      html += '<div style="position:absolute;left:' + r(x) + 'px;top:' + r(cy - L.valueLine / 2) + 'px;width:' + r(w) +
-        'px;height:' + L.valueLine + 'px;line-height:' + L.valueLine + 'px;font-size:' + L.valuePx + 'px;text-align:' +
+      html += '<div style="position:absolute;left:' + r(x) + 'px;top:' + r(cy - valLinePx / 2) + 'px;width:' + r(w) +
+        'px;height:' + valLinePx + 'px;line-height:' + valLinePx + 'px;font-size:' + valFontPx + 'px;text-align:' +
         align + ';color:' + text + ';white-space:nowrap;overflow:hidden">' + escapeHtml(parts[0]) +
         (parts[1] ? '<span class="tile-unit">' + escapeHtml(parts[1]) + '</span>' : '') + '</div>';
     };
@@ -19307,6 +19529,209 @@ function maybeFillTitleFromEnergy(tab) {
         '<div style="display:flex;flex-direction:column;justify-content:space-around;flex:1;min-width:0;">' +
           rows.join('') +
         '</div>' +
+      '</div>';
+    el.appendChild(wrap);
+  }
+  // Dual-axis 24h sensor graph tile (types/dual_graph): two sensors plotted
+  // together with independent Y-axes and colored live value badges.
+  const DUAL_GRAPH_TILE_TYPE = 32;
+
+  function loadDualGraphFields(tab, data) {
+    const s1 = document.getElementById(tab + '_dual_sensor1_entity');
+    if (s1) s1.value = String(data?.sensor_entity || '');
+    const s2 = document.getElementById(tab + '_dual_sensor2_entity');
+    if (s2) s2.value = String(data?.flow_entities || '').split('\n')[0] || '';
+    const u1 = document.getElementById(tab + '_dual_unit1');
+    if (u1) u1.value = String(data?.sensor_unit || '');
+    const u2 = document.getElementById(tab + '_dual_unit2');
+    if (u2) u2.value = String(data?.scene_alias || '');
+    const fontEl = document.getElementById(tab + '_dual_value_font');
+    if (fontEl) {
+      fontEl.value = (data?.sensor_value_font !== undefined && data?.sensor_value_font !== null)
+        ? String(data.sensor_value_font) : '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
+  }
+
+  function saveDualGraphFields(tab, formData) {
+    const s1 = String(document.getElementById(tab + '_dual_sensor1_entity')?.value || '').trim();
+    const s2 = String(document.getElementById(tab + '_dual_sensor2_entity')?.value || '').trim();
+    const u1 = String(document.getElementById(tab + '_dual_unit1')?.value || '').trim();
+    const u2 = String(document.getElementById(tab + '_dual_unit2')?.value || '').trim();
+    formData.append('dual_sensor1_entity', s1);
+    formData.append('sensor_entity', s1);
+    formData.append('dual_sensor2_entity', s2);
+    formData.append('flow_entities', s2);
+    formData.append('dual_unit1', u1);
+    formData.append('sensor_unit', u1);
+    formData.append('dual_unit2', u2);
+    formData.append('sensor_value_font', document.getElementById(tab + '_dual_value_font')?.value || '0');
+  }
+
+  function resetDualGraphFields(tab) {
+    for (const id of ['_dual_sensor1_entity', '_dual_sensor2_entity', '_dual_unit1', '_dual_unit2']) {
+      const el = document.getElementById(tab + id);
+      if (el) el.value = '';
+    }
+    const fontEl = document.getElementById(tab + '_dual_value_font');
+    if (fontEl) {
+      fontEl.value = '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
+  }
+
+  function dualGraphFmtVal(entityId, unit, meta) {
+    const raw = entityId && meta?.values ? meta.values[entityId] : null;
+    if (raw === null || raw === undefined || raw === '' || raw === 'unknown' || raw === 'unavailable') {
+      return '--' + (unit ? ' ' + unit : '');
+    }
+    const n = Number(String(raw).replace(',', '.'));
+    const txt = Number.isFinite(n) ? (Math.abs(n) >= 100 ? String(Math.round(n)) : n.toFixed(1).replace('.', ',')) : String(raw);
+    return txt + (unit ? ' ' + unit : '');
+  }
+
+  function applyDualGraphPreview(el, tile, meta) {
+    if (!el) return;
+    el.querySelectorAll(':scope > .tile-icon, :scope > .tile-title, :scope > .tile-value, :scope > .dual-graph-preview')
+      .forEach((node) => node.remove());
+    const rootStyle = getComputedStyle(el.isConnected ? el : document.documentElement);
+    const scale = parseFloat(rootStyle.getPropertyValue('--radius-preview-scale')) || 0.45;
+    const px = (v) => (v * scale).toFixed(1) + 'px';
+
+    const title = String(tile?.title || '').trim() || 'Dual-Graph';
+    const s1 = String(tile?.sensor_entity || '').trim();
+    const s2 = String(tile?.flow_entities || '').split('\n')[0]?.trim() || '';
+    const u1 = String(tile?.sensor_unit || '').trim() || (s1 && meta?.units?.[s1]) || '';
+    const u2 = String(tile?.scene_alias || '').trim() || (s2 && meta?.units?.[s2]) || '';
+    const v1 = dualGraphFmtVal(s1, u1, meta);
+    const v2 = dualGraphFmtVal(s2, u2, meta);
+
+    const fontMap = { 1: 20, 2: 24, 3: 32, 4: 40, 5: 28 };
+    const valFs = px(fontMap[Number(tile?.sensor_value_font)] || 24);
+    const dotSz = px(10);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'dual-graph-preview';
+    wrap.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;padding:' +
+      px(14) + ' ' + px(16) + ';box-sizing:border-box;text-align:left;pointer-events:none;overflow:hidden;';
+    wrap.innerHTML =
+      '<div style="font-size:' + px(22) + ';opacity:0.75;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(title) + '</div>' +
+      '<div style="display:flex;align-items:center;gap:' + px(14) + ';margin-top:' + px(4) + ';margin-bottom:' + px(8) + ';flex-wrap:nowrap;overflow:hidden;">' +
+        '<span style="display:inline-flex;align-items:center;gap:' + px(6) + ';font-size:' + valFs + ';color:#FF8A3D;white-space:nowrap;">' +
+          '<span style="width:' + dotSz + ';height:' + dotSz + ';border-radius:50%;background:#FF8A3D;display:inline-block;"></span>' + escapeHtml(v1) +
+        '</span>' +
+        '<span style="display:inline-flex;align-items:center;gap:' + px(6) + ';font-size:' + valFs + ';color:#38BDF8;white-space:nowrap;">' +
+          '<span style="width:' + dotSz + ';height:' + dotSz + ';border-radius:50%;background:#38BDF8;display:inline-block;"></span>' + escapeHtml(v2) +
+        '</span>' +
+      '</div>' +
+      '<div style="flex:1;min-height:0;position:relative;border-radius:' + px(12) + ';background:rgba(255,255,255,0.04);overflow:hidden;">' +
+        '<svg viewBox="0 0 200 90" preserveAspectRatio="none" style="width:100%;height:100%;display:block;">' +
+          '<line x1="0" y1="22" x2="200" y2="22" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>' +
+          '<line x1="0" y1="45" x2="200" y2="45" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>' +
+          '<line x1="0" y1="68" x2="200" y2="68" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>' +
+          '<path d="M 0 65 Q 35 55, 70 30 T 140 42 T 200 28" fill="none" stroke="#FF8A3D" stroke-width="3" stroke-linecap="round"/>' +
+          '<path d="M 0 32 Q 40 42, 80 62 T 150 48 T 200 58" fill="none" stroke="#38BDF8" stroke-width="3" stroke-linecap="round"/>' +
+        '</svg>' +
+      '</div>';
+    el.appendChild(wrap);
+  }
+  // HA-style stacked hourly energy bar chart tile (types/energy_chart):
+  // grid import (blue) + solar self-consumption (amber) stacked above 0,
+  // grid export (purple) below 0.
+  const ENERGY_CHART_TILE_TYPE = 33;
+  const ENERGY_CHART_FIELDS = Object.freeze([
+    'energy_chart_grid_in',
+    'energy_chart_grid_out',
+    'energy_chart_pv',
+  ]);
+
+  function energyChartRecordFromInputs(tab) {
+    const lines = ENERGY_CHART_FIELDS.map(
+      (field) => String(document.getElementById(tab + '_' + field)?.value || '').trim()
+    );
+    while (lines.length && !lines[lines.length - 1]) lines.pop();
+    return lines.join('\n');
+  }
+
+  function loadEnergyChartFields(tab, data) {
+    const lines = String(data?.flow_entities || '').split('\n');
+    ENERGY_CHART_FIELDS.forEach((field, i) => {
+      const input = document.getElementById(tab + '_' + field);
+      if (input) input.value = lines[i] || '';
+    });
+  }
+
+  function saveEnergyChartFields(tab, formData) {
+    ENERGY_CHART_FIELDS.forEach((field) => {
+      formData.append(field, String(document.getElementById(tab + '_' + field)?.value || '').trim());
+    });
+    formData.append('flow_entities', energyChartRecordFromInputs(tab));
+  }
+
+  function resetEnergyChartFields(tab) {
+    for (const field of ENERGY_CHART_FIELDS) {
+      const input = document.getElementById(tab + '_' + field);
+      if (input) input.value = '';
+    }
+  }
+
+  function applyEnergyChartPreview(el, tile) {
+    if (!el) return;
+    el.querySelectorAll(':scope > .tile-icon, :scope > .tile-title, :scope > .tile-value, :scope > .energy-chart-preview')
+      .forEach((node) => node.remove());
+    const rootStyle = getComputedStyle(el.isConnected ? el : document.documentElement);
+    const scale = parseFloat(rootStyle.getPropertyValue('--radius-preview-scale')) || 0.45;
+    const px = (v) => (v * scale).toFixed(1) + 'px';
+
+    const title = String(tile?.title || '').trim() || 'Strom';
+    // Sample hourly profile matching HA Energy chart look
+    const bars = [
+      [0.35, 0, 0], [0.42, 0, 0], [0.36, 0, 0], [0.35, 0, 0],
+      [0.38, 0, 0], [0.55, 0, 0], [0.70, 0, 0], [0.85, 0, 0],
+      [0.90, 0.05, 0.04], [2.45, 0.30, 0.22], [1.55, 0.32, 0.25], [0.80, 0.45, 0.35]
+    ];
+    const zeroY = 76;
+    const scaleY = 22;
+    let svgBars = '';
+    for (let i = 0; i < bars.length; i++) {
+      const [gridIn, pvSelf, gridOut] = bars[i];
+      const x = 18 + i * 9.5;
+      const w = 6.8;
+      const pvH = pvSelf * scaleY;
+      const gH = gridIn * scaleY;
+      const expH = gridOut * scaleY;
+      if (pvH > 0.5) {
+        svgBars += `<rect x="${x}" y="${(zeroY - pvH).toFixed(1)}" width="${w}" height="${pvH.toFixed(1)}" rx="1.5" fill="rgba(217,119,6,0.75)" stroke="#F59E0B" stroke-width="0.9"/>`;
+      }
+      if (gH > 0.5) {
+        svgBars += `<rect x="${x}" y="${(zeroY - pvH - gH).toFixed(1)}" width="${w}" height="${gH.toFixed(1)}" rx="2" fill="rgba(43,108,176,0.70)" stroke="#63B3ED" stroke-width="0.9"/>`;
+      }
+      if (expH > 0.5) {
+        svgBars += `<rect x="${x}" y="${zeroY}" width="${w}" height="${expH.toFixed(1)}" rx="2" fill="rgba(107,70,193,0.70)" stroke="#B794F4" stroke-width="0.9"/>`;
+      }
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = 'energy-chart-preview';
+    wrap.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;padding:' +
+      px(14) + ' ' + px(16) + ';box-sizing:border-box;text-align:left;pointer-events:none;overflow:hidden;';
+    wrap.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:' + px(4) + ';">' +
+        '<span style="font-size:' + px(24) + ';opacity:0.9;">' + escapeHtml(title) + '</span>' +
+        '<span style="font-size:' + px(16) + ';opacity:0.65;">kWh</span>' +
+      '</div>' +
+      '<div style="flex:1;min-height:0;position:relative;">' +
+        '<svg viewBox="0 0 250 100" preserveAspectRatio="none" style="width:100%;height:100%;display:block;">' +
+          '<line x1="16" y1="20" x2="246" y2="20" stroke="rgba(255,255,255,0.08)" stroke-width="0.8"/>' +
+          '<line x1="16" y1="48" x2="246" y2="48" stroke="rgba(255,255,255,0.08)" stroke-width="0.8"/>' +
+          '<line x1="16" y1="76" x2="246" y2="76" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>' +
+          svgBars +
+        '</svg>' +
+      '</div>' +
+      '<div style="display:flex;gap:' + px(12) + ';font-size:' + px(14) + ';opacity:0.8;margin-top:' + px(4) + ';justify-content:center;">' +
+        '<span><span style="color:#63B3ED;">●</span> Netz</span>' +
+        '<span><span style="color:#F59E0B;">●</span> PV</span>' +
+        '<span><span style="color:#B794F4;">●</span> Einspeis.</span>' +
       '</div>';
     el.appendChild(wrap);
   }
@@ -24715,7 +25140,7 @@ function maybeFillTitleFromMedia(tab) {
 
   function cameraEvery(value) {
     const seconds = Math.round(Number(value));
-    return seconds >= 3 && seconds <= 60 ? seconds : 10;
+    return seconds >= 3 && seconds <= 43200 ? seconds : 10;
   }
 
   function cameraTransparency(value) {

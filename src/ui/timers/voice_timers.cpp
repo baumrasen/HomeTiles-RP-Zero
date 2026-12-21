@@ -241,14 +241,116 @@ uint8_t fileCount() { return g_state && g_state->files_known ? g_state->file_cou
 
 const char* fileAt(uint8_t index) { return index < fileCount() ? g_state->files[index] : ""; }
 
+#if defined(DEVICE_LINUX_RPZ)
+namespace {
+
+uint32_t g_local_timer_seq = 1;
+
+void syncLocalElapsed(State* s, uint32_t now) {
+  if (!s) return;
+  const uint32_t elapsed_s = (s->received_ms && now >= s->received_ms)
+                                 ? ((now - s->received_ms) / 1000u)
+                                 : 0u;
+  for (uint8_t i = 0; i < s->list.count; ++i) {
+    voice_timer::Timer& t = s->list.timers[i];
+    if (t.active) {
+      t.left_s = (elapsed_s < t.left_s) ? (t.left_s - elapsed_s) : 0u;
+    }
+  }
+  s->received_ms = now;
+}
+
+bool applyLocalStart(uint32_t seconds, const char* name) {
+  if (seconds == 0) return false;
+  State* s = state();
+  if (!s) return false;
+  syncLocalElapsed(s, millis());
+  if (s->list.count >= voice_timer::kMaxTimers) {
+    return false;
+  }
+  voice_timer::Timer& t = s->list.timers[s->list.count++];
+  memset(&t, 0, sizeof(t));
+  snprintf(t.id, sizeof(t.id), "loc%lu", static_cast<unsigned long>(g_local_timer_seq++));
+  t.total_s = seconds;
+  t.left_s = seconds;
+  t.active = true;
+  if (name && *name) {
+    strncpy(t.name, name, sizeof(t.name) - 1);
+    t.name[sizeof(t.name) - 1] = '\0';
+  }
+  voice_timer::sortSoonest(&s->list);
+  ++g_generation;
+  Serial.printf("%s Local timer started: id=%s total=%lus name='%s'\n",
+                kLogPrefix, t.id, static_cast<unsigned long>(seconds), t.name);
+  return true;
+}
+
+bool applyLocalAction(const char* op, const char* id) {
+  if (!op || !*op || !id || !*id) return false;
+  State* s = state();
+  if (!s) return false;
+  syncLocalElapsed(s, millis());
+  for (uint8_t i = 0; i < s->list.count; ++i) {
+    voice_timer::Timer& t = s->list.timers[i];
+    if (strcmp(t.id, id) != 0) continue;
+    if (strcmp(op, "cancel") == 0) {
+      removeTimer(s, id);
+      return true;
+    }
+    if (strcmp(op, "pause") == 0) {
+      t.active = false;
+      voice_timer::sortSoonest(&s->list);
+      ++g_generation;
+      return true;
+    }
+    if (strcmp(op, "resume") == 0) {
+      t.active = true;
+      voice_timer::sortSoonest(&s->list);
+      ++g_generation;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool applyLocalAdd(const char* id, uint32_t seconds) {
+  if (!id || !*id || seconds == 0) return false;
+  State* s = state();
+  if (!s) return false;
+  syncLocalElapsed(s, millis());
+  for (uint8_t i = 0; i < s->list.count; ++i) {
+    voice_timer::Timer& t = s->list.timers[i];
+    if (strcmp(t.id, id) != 0) continue;
+    t.left_s += seconds;
+    t.total_s += seconds;
+    voice_timer::sortSoonest(&s->list);
+    ++g_generation;
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+#endif
+
 bool requestStart(uint32_t seconds, const char* name) {
   char payload[160];
-  return publish(payload, voice_timer::buildStart(seconds, name, payload, sizeof(payload)));
+  const bool sent = publish(payload, voice_timer::buildStart(seconds, name, payload, sizeof(payload)));
+#if defined(DEVICE_LINUX_RPZ)
+  return applyLocalStart(seconds, name) || sent;
+#else
+  return sent;
+#endif
 }
 
 bool requestAction(const char* op, const char* id) {
   char payload[96];
-  return publish(payload, voice_timer::buildAction(op, id, payload, sizeof(payload)));
+  const bool sent = publish(payload, voice_timer::buildAction(op, id, payload, sizeof(payload)));
+#if defined(DEVICE_LINUX_RPZ)
+  return applyLocalAction(op, id) || sent;
+#else
+  return sent;
+#endif
 }
 
 bool requestPlaySound(const char* id) {
@@ -269,7 +371,12 @@ void requestFiles() {
 
 bool requestAdd(const char* id, uint32_t seconds) {
   char payload[96];
-  return publish(payload, voice_timer::buildAdd(id, seconds, payload, sizeof(payload)));
+  const bool sent = publish(payload, voice_timer::buildAdd(id, seconds, payload, sizeof(payload)));
+#if defined(DEVICE_LINUX_RPZ)
+  return applyLocalAdd(id, seconds) || sent;
+#else
+  return sent;
+#endif
 }
 
 }  // namespace voice_timers

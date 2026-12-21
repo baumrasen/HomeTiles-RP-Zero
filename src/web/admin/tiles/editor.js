@@ -478,16 +478,34 @@
       });
     }
     // Power flow: the node sensors and the options (types/power_flow).
-    for (const field of ['flow_pv_entity', 'flow_grid_entity', 'flow_battery_entity', 'flow_battery_charge_entity',
-                         'flow_home_entity', 'flow_header', 'flow_card', 'flow_grid_invert', 'flow_battery_invert']) {
+    for (const field of ['flow_pv_entity', 'flow_pv_secondary_entity', 'flow_grid_entity', 'flow_grid_export_entity',
+                         'flow_battery_entity', 'flow_battery_charge_entity', 'flow_home_entity',
+                         'flow_header', 'flow_card', 'flow_grid_invert', 'flow_battery_invert',
+                         'flow_extended', 'flow_value_font']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
         if (field === 'flow_header') powerFlowHeaderTitle(prefix);
+        if (field === 'flow_extended' && typeof syncPowerFlowExtendedVisibility === 'function') {
+          syncPowerFlowExtendedVisibility(prefix);
+        }
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });
     }
     // Buffer tank: charge level, 3..4 temperature sensors, and value font size (types/buffer_tank).
     for (const field of ['buffer_level_entity', 'buffer_temp1_entity', 'buffer_temp2_entity',
                          'buffer_temp3_entity', 'buffer_temp4_entity', 'buffer_tank_value_font']) {
+      bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
+        updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+      });
+    }
+    // Dual graph: two sensors, units, and value font size (types/dual_graph).
+    for (const field of ['dual_sensor1_entity', 'dual_sensor2_entity', 'dual_unit1',
+                         'dual_unit2', 'dual_value_font']) {
+      bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
+        updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+      });
+    }
+    // Energy chart: grid import, grid export, PV production (types/energy_chart).
+    for (const field of ['energy_chart_grid_in', 'energy_chart_grid_out', 'energy_chart_pv']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });

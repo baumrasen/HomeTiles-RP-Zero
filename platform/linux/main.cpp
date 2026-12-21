@@ -60,6 +60,8 @@
 #include "src/types/power_flow/flow_updates.h"
 #include "src/types/power_flow/renderer.h"
 #include "src/types/buffer_tank/renderer.h"
+#include "src/types/dual_graph/renderer.h"
+#include "src/types/energy_chart/renderer.h"
 #include "src/types/scene/renderer.h"
 #include "src/types/sensor/renderer.h"
 #include "src/types/switch/renderer.h"
@@ -148,6 +150,9 @@ struct AppState {
   lv_obj_t* notify_btn = nullptr;
   lv_obj_t* notify_label = nullptr;
   lv_obj_t* notify_overlay = nullptr;
+  lv_obj_t* timer_overlay = nullptr;
+  lv_obj_t* timer_list_cont = nullptr;
+  lv_timer_t* timer_overlay_tick = nullptr;
   uint32_t last_msg_gen = UINT32_MAX;
   lv_obj_t* screensaver_overlay = nullptr;
   lv_obj_t* screensaver_time_lbl = nullptr;
@@ -804,7 +809,257 @@ void serviceDashboardAutoCycle(AppState& app, const RuntimeConfig& cfg) {
   }
 }
 
+void closeTimerOverlay(AppState& app) {
+  if (app.timer_overlay_tick) {
+    lv_timer_delete(app.timer_overlay_tick);
+    app.timer_overlay_tick = nullptr;
+  }
+  if (app.timer_overlay && lv_obj_is_valid(app.timer_overlay)) {
+    lv_obj_delete(app.timer_overlay);
+  }
+  app.timer_overlay = nullptr;
+  app.timer_list_cont = nullptr;
+}
+
+void refreshTimerOverlayList(AppState& app) {
+  if (!app.timer_list_cont || !lv_obj_is_valid(app.timer_list_cont)) return;
+  lv_obj_clean(app.timer_list_cont);
+
+  const uint8_t count = voice_timers::count();
+  if (count == 0) {
+    lv_obj_t* empty = lv_label_create(app.timer_list_cont);
+    lv_label_set_text(empty, "Keine aktiven Timer");
+    lv_obj_set_style_text_font(empty, &ui_font_24, 0);
+    lv_obj_set_style_text_color(empty, lv_color_hex(ui_theme::text_secondary()), 0);
+    lv_obj_set_style_pad_top(empty, 24, 0);
+    return;
+  }
+
+  for (uint8_t i = 0; i < count; ++i) {
+    voice_timer::Timer t{};
+    uint32_t left_s = 0;
+    if (!voice_timers::timerAt(i, &t, &left_s)) continue;
+
+    lv_obj_t* row = lv_obj_create(app.timer_list_cont);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_height(row, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(row, lv_color_hex(ui_theme::card()), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(row, 14, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 14, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 10, 0);
+
+    lv_obj_t* info = lv_obj_create(row);
+    lv_obj_set_flex_grow(info, 1);
+    lv_obj_set_height(info, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(info, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(info, 0, 0);
+    lv_obj_set_style_pad_all(info, 0, 0);
+    lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
+
+    lv_obj_t* name_lbl = lv_label_create(info);
+    lv_label_set_text(name_lbl, t.name[0] ? t.name : "Timer");
+    lv_obj_set_style_text_font(name_lbl, &ui_font_20, 0);
+    lv_obj_set_style_text_color(name_lbl, lv_color_hex(ui_theme::text_secondary()), 0);
+
+    char clock_buf[24];
+    voice_timer::formatClock(left_s, clock_buf, sizeof(clock_buf));
+    lv_obj_t* time_lbl = lv_label_create(info);
+    lv_label_set_text(time_lbl, clock_buf);
+    lv_obj_set_style_text_font(time_lbl, &ui_font_32, 0);
+    lv_obj_set_style_text_color(time_lbl,
+                                lv_color_hex(t.active ? ui_theme::text() : ui_theme::text_secondary()), 0);
+
+    struct TimerBtnCtx {
+      AppState* app;
+      std::string id;
+      std::string op;
+    };
+    auto addActionBtn = [&](const char* label, const char* op, uint32_t bg_hex) {
+      lv_obj_t* b = lv_button_create(row);
+      lv_obj_set_height(b, 44);
+      lv_obj_set_style_min_width(b, 56, 0);
+      lv_obj_set_style_radius(b, 12, 0);
+      lv_obj_set_style_bg_color(b, lv_color_hex(bg_hex), 0);
+      lv_obj_set_style_border_width(b, 0, 0);
+      lv_obj_set_style_shadow_width(b, 0, 0);
+      lv_obj_set_style_pad_hor(b, 12, 0);
+      lv_obj_t* bl = lv_label_create(b);
+      lv_label_set_text(bl, label);
+      lv_obj_set_style_text_font(bl, &ui_font_20, 0);
+      lv_obj_set_style_text_color(bl, lv_color_hex(0xFFFFFF), 0);
+      lv_obj_center(bl);
+      auto* ctx = new TimerBtnCtx{&app, t.id, op};
+      lv_obj_add_event_cb(
+          b,
+          [](lv_event_t* e) {
+            auto* c = static_cast<TimerBtnCtx*>(lv_event_get_user_data(e));
+            if (!c || !c->app) return;
+            if (c->op == "add60") {
+              voice_timers::requestAdd(c->id.c_str(), 60);
+            } else {
+              voice_timers::requestAction(c->op.c_str(), c->id.c_str());
+            }
+            refreshTimerOverlayList(*c->app);
+          },
+          LV_EVENT_CLICKED, ctx);
+      lv_obj_add_event_cb(
+          b, [](lv_event_t* e) { delete static_cast<TimerBtnCtx*>(lv_event_get_user_data(e)); },
+          LV_EVENT_DELETE, ctx);
+    };
+
+    addActionBtn(t.active ? "Pause" : "Start", t.active ? "pause" : "resume",
+                 t.active ? 0x455A64 : 0x2E7D32);
+    addActionBtn("+1m", "add60", 0x1565C0);
+    addActionBtn("X", "cancel", 0xB71C1C);
+  }
+}
+
+void openTimerOverlay(AppState& app) {
+  closeNotificationList(app);
+  closeTimerOverlay(app);
+  if (!app.display) return;
+
+  lv_obj_t* ov = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(ov, app.display->logicalWidth(), app.display->logicalHeight());
+  lv_obj_set_pos(ov, 0, 0);
+  lv_obj_set_style_bg_color(ov, lv_color_hex(0x000000), 0);
+  lv_obj_set_style_bg_opa(ov, LV_OPA_60, 0);
+  lv_obj_set_style_border_width(ov, 0, 0);
+  lv_obj_set_style_radius(ov, 0, 0);
+  lv_obj_set_scrollbar_mode(ov, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_add_event_cb(
+      ov,
+      [](lv_event_t* e) {
+        if (lv_event_get_target(e) != lv_event_get_current_target(e)) return;
+        auto* a = static_cast<AppState*>(lv_event_get_user_data(e));
+        if (a) closeTimerOverlay(*a);
+      },
+      LV_EVENT_CLICKED, &app);
+
+  const int32_t cw = std::min<int32_t>(680, app.display->logicalWidth() - 48);
+  const int32_t ch = std::min<int32_t>(560, app.display->logicalHeight() - 64);
+  lv_obj_t* card = lv_obj_create(ov);
+  lv_obj_set_size(card, cw, ch);
+  lv_obj_center(card);
+  lv_obj_set_style_bg_color(card, lv_color_hex(ui_theme::popup_card()), 0);
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(card, 24, 0);
+  lv_obj_set_style_border_width(card, 1, 0);
+  lv_obj_set_style_border_color(card, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_set_style_border_opa(card, 40, 0);
+  lv_obj_set_style_pad_all(card, 20, 0);
+  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(card, 14, 0);
+
+  // Header
+  lv_obj_t* hdr = lv_obj_create(card);
+  lv_obj_set_width(hdr, LV_PCT(100));
+  lv_obj_set_height(hdr, 48);
+  lv_obj_set_style_bg_opa(hdr, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(hdr, 0, 0);
+  lv_obj_set_style_pad_all(hdr, 0, 0);
+  lv_obj_set_flex_flow(hdr, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(hdr, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+  lv_obj_t* title = lv_label_create(hdr);
+  lv_label_set_text(title, "Timer");
+  lv_obj_set_style_text_font(title, &ui_font_28, 0);
+  lv_obj_set_style_text_color(title, lv_color_hex(ui_theme::text()), 0);
+
+  lv_obj_t* close_btn = lv_button_create(hdr);
+  lv_obj_set_size(close_btn, 44, 44);
+  lv_obj_set_style_radius(close_btn, 22, 0);
+  lv_obj_set_style_bg_color(close_btn, lv_color_hex(ui_theme::card()), 0);
+  lv_obj_set_style_border_width(close_btn, 0, 0);
+  lv_obj_set_style_shadow_width(close_btn, 0, 0);
+  lv_obj_t* xl = lv_label_create(close_btn);
+  lv_label_set_text(xl, "X");
+  lv_obj_set_style_text_font(xl, &ui_font_20, 0);
+  lv_obj_set_style_text_color(xl, lv_color_hex(ui_theme::text()), 0);
+  lv_obj_center(xl);
+  lv_obj_add_event_cb(
+      close_btn,
+      [](lv_event_t* e) {
+        auto* a = static_cast<AppState*>(lv_event_get_user_data(e));
+        if (a) closeTimerOverlay(*a);
+      },
+      LV_EVENT_CLICKED, &app);
+
+  // Quick-start preset buttons
+  lv_obj_t* presets = lv_obj_create(card);
+  lv_obj_set_width(presets, LV_PCT(100));
+  lv_obj_set_height(presets, LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_opa(presets, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(presets, 0, 0);
+  lv_obj_set_style_pad_all(presets, 0, 0);
+  lv_obj_set_flex_flow(presets, LV_FLEX_FLOW_ROW_WRAP);
+  lv_obj_set_style_pad_column(presets, 10, 0);
+  lv_obj_set_style_pad_row(presets, 8, 0);
+
+  const struct { uint32_t sec; const char* label; } kPresets[] = {
+      {60, "+1 Min"}, {180, "+3 Min"}, {300, "+5 Min"},
+      {600, "+10 Min"}, {900, "+15 Min"}, {1800, "+30 Min"},
+  };
+  struct PresetCtx {
+    AppState* app;
+    uint32_t sec;
+    const char* label;
+  };
+  for (const auto& p : kPresets) {
+    lv_obj_t* b = lv_button_create(presets);
+    lv_obj_set_height(b, 44);
+    lv_obj_set_style_radius(b, 14, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x1E88E5), 0);
+    lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_pad_hor(b, 16, 0);
+    lv_obj_t* bl = lv_label_create(b);
+    lv_label_set_text(bl, p.label);
+    lv_obj_set_style_text_font(bl, &ui_font_20, 0);
+    lv_obj_set_style_text_color(bl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(bl);
+    auto* ctx = new PresetCtx{&app, p.sec, p.label + 1};
+    lv_obj_add_event_cb(
+        b,
+        [](lv_event_t* e) {
+          auto* c = static_cast<PresetCtx*>(lv_event_get_user_data(e));
+          if (!c || !c->app) return;
+          voice_timers::requestStart(c->sec, c->label);
+          refreshTimerOverlayList(*c->app);
+        },
+        LV_EVENT_CLICKED, ctx);
+    lv_obj_add_event_cb(
+        b, [](lv_event_t* e) { delete static_cast<PresetCtx*>(lv_event_get_user_data(e)); },
+        LV_EVENT_DELETE, ctx);
+  }
+
+  // Scrollable active timers list
+  lv_obj_t* list = lv_obj_create(card);
+  lv_obj_set_width(list, LV_PCT(100));
+  lv_obj_set_flex_grow(list, 1);
+  lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(list, 0, 0);
+  lv_obj_set_style_pad_all(list, 0, 0);
+  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(list, 10, 0);
+
+  app.timer_overlay = ov;
+  app.timer_list_cont = list;
+  refreshTimerOverlayList(app);
+  app.timer_overlay_tick = lv_timer_create(
+      [](lv_timer_t* t) {
+        auto* a = static_cast<AppState*>(lv_timer_get_user_data(t));
+        if (a) refreshTimerOverlayList(*a);
+      },
+      1000, &app);
+}
+
 void openNotificationList(AppState& app) {
+  closeTimerOverlay(app);
   closeNotificationList(app);
   if (!app.display) return;
   panel_messages::markAllSeen();
@@ -1080,6 +1335,12 @@ lv_obj_t* renderTile(lv_obj_t* parent, const Tile& tile, uint8_t index) {
       break;
     case TILE_BUFFER_TANK:
       obj = render_buffer_tank_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_DUAL_GRAPH:
+      obj = render_dual_graph_tile(parent, col, row, tile, index, GridType::TAB0);
+      break;
+    case TILE_ENERGY_CHART:
+      obj = render_energy_chart_tile(parent, col, row, tile, index, GridType::TAB0);
       break;
     case TILE_ENERGY:
       obj = render_energy_tile(parent, col, row, tile, index, GridType::TAB0);
@@ -1443,6 +1704,13 @@ int main(int argc, char** argv) {
     };
     hooks.on_mqtt_reconfigure = [&bridge]() { bridge.requestReconnect(); };
     hooks.on_restart = []() { g_running.store(false); };
+    hooks.on_status_menu_open = [&app](uint8_t tab) {
+      if (tab == 1) {
+        openTimerOverlay(app);
+      } else {
+        openNotificationList(app);
+      }
+    };
     hooks.bridge = &bridge;
     hooks.pairing = &pairing;
     setWebAdminRuntimeHooks(std::move(hooks));
@@ -1752,9 +2020,19 @@ int main(int argc, char** argv) {
     process_editable_updates(4);
     device_control::process(4);
     process_camera_popup();
+    camera_picture::service();
     calendar_store::process(4);
     audio_out::service();
     voice_timers::checkExpired();
+    {
+      voice_timer::Timer done_timer{};
+      while (voice_timers::takeFinished(&done_timer)) {
+        std::string msg = done_timer.name[0]
+                              ? (std::string(done_timer.name) + " abgelaufen!")
+                              : std::string("Timer abgelaufen!");
+        panel_messages::showTest(msg.c_str(), "timer-outline", true, 0xFF9800, true, false);
+      }
+    }
     timer_tile::refresh();
     message_settings::service();
     message_banner::service();

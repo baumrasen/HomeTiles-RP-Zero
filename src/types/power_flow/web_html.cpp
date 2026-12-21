@@ -2,6 +2,8 @@
 
 #include "src/core/config/config_manager.h"
 #include "src/core/i18n/i18n.h"
+#include "src/types/switch/web_html.h"
+#include "src/web/server/render/value_size_attrs.h"
 #include "src/web/server/web_admin_utils.h"
 
 namespace {
@@ -38,6 +40,7 @@ void close_place(String& html) { html += "              </div>\n"; }
 void append_power_flow_fields_html(String& html, const String& tab_id) {
   using i18n::PowerFlowLabel;
   const char* language = configManager.getConfig().language;
+  const auto& tr = i18n::strings(language);
   html += R"html(
             <!-- Power Flow Fields -->
             <div id=")html";
@@ -49,28 +52,39 @@ void append_power_flow_fields_html(String& html, const String& tab_id) {
   open_place(html, "head");
   append_checkbox(html, tab_id, "flow_header", i18n::power_flow_label(language, PowerFlowLabel::ShowHeader), false);
   close_place(html);
+  open_place(html, "top");
+  append_checkbox(html, tab_id, "flow_extended", i18n::power_flow_label(language, PowerFlowLabel::ExtendedStyle), false);
   const struct {
     const char* field;
     PowerFlowLabel label;
     const char* invert;
-  } nodes[] = {{"flow_pv_entity", PowerFlowLabel::SolarPower, nullptr},
-               {"flow_grid_entity", PowerFlowLabel::GridPower, "flow_grid_invert"},
-               {"flow_battery_entity", PowerFlowLabel::BatteryPower, "flow_battery_invert"},
-               {"flow_battery_charge_entity", PowerFlowLabel::BatteryCharge, nullptr},
-               {"flow_home_entity", PowerFlowLabel::HomePower, nullptr}};
-  open_place(html, "top");
+    bool extended_only;
+  } nodes[] = {{"flow_pv_entity", PowerFlowLabel::SolarPower, nullptr, false},
+               {"flow_pv_secondary_entity", PowerFlowLabel::SolarSecondaryPower, nullptr, true},
+               {"flow_grid_entity", PowerFlowLabel::GridPower, "flow_grid_invert", false},
+               {"flow_grid_export_entity", PowerFlowLabel::GridExportPower, nullptr, true},
+               {"flow_battery_entity", PowerFlowLabel::BatteryPower, "flow_battery_invert", false},
+               {"flow_battery_charge_entity", PowerFlowLabel::BatteryCharge, nullptr, false},
+               {"flow_home_entity", PowerFlowLabel::HomePower, nullptr, false}};
   for (const auto& node : nodes) {
+    if (node.extended_only) html += "                <div class=\"flow-extended-only\">\n";
     html += "                ";
     appendEntityPickerField(html, tab_id, node.field, i18n::power_flow_label(language, node.label), "sensors");
     html += "\n";
     if (node.invert) {
       append_checkbox(html, tab_id, node.invert, i18n::power_flow_label(language, PowerFlowLabel::InvertSign), false);
     }
+    if (node.extended_only) html += "                </div>\n";
   }
   close_place(html);
   open_place(html, "color");
   append_checkbox(html, tab_id, "flow_card", i18n::power_flow_label(language, PowerFlowLabel::ShowCard), true);
   close_place(html);
+  const SwitchChoice sizes[] = {{"0", tr.sensor_value_size_default}, {"1", "20"}, {"2", "24"},
+                                {"5", "28"}, {"3", "32"}, {"4", "40"}};
+  String size_attrs;
+  append_value_size_attrs(size_attrs, tile_layout::content_font_20(), tr.sensor_value_size_default);
+  append_switch_choice(html, tab_id, "flow_value_font", tr.sensor_value_size, sizes, 6, size_attrs);
   html += R"html(            </div>
 )html";
 }

@@ -174,10 +174,15 @@ public:
   // A stored Bridge address (link_config) replaces MQTT. linkConfigured()
   // follows switchToLink()/leaveLink() at once; the worker moves its client
   // on its next pass, after the queued messages have left.
+#if defined(DEVICE_LINUX_RPZ)
+  bool linkConfigured() const { return true; }
+  const char* bridgeLogName() const { return "Link"; }
+#else
   bool linkConfigured() const { return link_configured_; }
   // Log name of the way to Home Assistant: "Link" on the direct link, "MQTT"
   // otherwise. A panel on the link never logs MQTT.
   const char* bridgeLogName() const { return link_configured_ ? "Link" : "MQTT"; }
+#endif
   // Loop task: use the direct link to this Bridge from now on, without a restart.
   void switchToLink(const char* host, uint16_t port);
   // Loop task: stop using the link (pairing removed); MQTT again if it is set
