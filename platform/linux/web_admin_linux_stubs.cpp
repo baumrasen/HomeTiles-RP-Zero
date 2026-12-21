@@ -915,19 +915,6 @@ void WebAdminServer::handleSdDiagnosticsDownload() {
   server.send(404, "text/plain", "No SD diagnostics");
 }
 
-namespace speaker {
-bool chimePlaying() { return false; }
-void stopChime() {}
-float volume() { return 0.0f; }
-void setVolume(float) {}
-uint8_t volumeLimitPercent() { return 100; }
-uint8_t defaultVolumeLimitPercent() { return 100; }
-void setVolumeLimitPercent(uint8_t) {}
-bool playChime(uint8_t, uint8_t, float) { return false; }
-void setWakeChime(uint8_t, float) {}
-uint32_t wakeWordsHeard() { return 0; }
-}  // namespace speaker
-
 namespace timer_ui {
 bool alert_showing() { return false; }
 void open_tab(bool) {}

@@ -156,7 +156,7 @@ bool read_settings(JsonObjectConst object, const Settings& base, Settings* out, 
   else if (!read_bool(object, "shake", &out->shake)) bad = "shake";
   else if (!read_int(object, "shake_s", 1, kMaxShakeSeconds, &shake_s)) bad = "shake_s";
   else if (!read_bool(object, "wake", &out->wake)) bad = "wake";
-  else if (!read_int(object, "card_s", kCardOff, kMaxCardSeconds, &card_s)) bad = "card_s";
+  else if (!read_int(object, "card_s", kCardHeaderBar, kMaxCardSeconds, &card_s)) bad = "card_s";
   if (!bad && !object["rules"].isNull()) {
     JsonVariantConst rules = object["rules"];
     if (!rules.is<JsonArrayConst>() || rules.as<JsonArrayConst>().size() > panel_message::kMaxRules) {

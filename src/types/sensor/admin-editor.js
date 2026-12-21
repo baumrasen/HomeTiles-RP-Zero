@@ -175,6 +175,10 @@
     if (unitEl) unitEl.value = data.sensor_unit || '';
     const decEl = document.getElementById(prefix + '_sensor_decimals');
     if (decEl) decEl.value = (data.sensor_decimals !== undefined && data.sensor_decimals >= 0) ? data.sensor_decimals : '';
+    const invEl = document.getElementById(prefix + '_sensor_invert_sign');
+    if (invEl) invEl.checked = Number(data.key_modifier) === 1;
+    const swEl = document.getElementById(prefix + '_sensor_popup_switch');
+    if (swEl) swEl.value = data.flow_entities || '';
     const fontEl = document.getElementById(prefix + '_sensor_value_font');
     if (fontEl) fontEl.value = (data.sensor_value_font !== undefined) ? String(data.sensor_value_font) : '0';
     const popupModeEl = document.getElementById(prefix + '_sensor_popup_open_mode');
@@ -208,6 +212,8 @@
     formData.append('sensor_entity', document.getElementById(prefix + '_sensor_entity')?.value || '');
     formData.append('sensor_unit', document.getElementById(prefix + '_sensor_unit')?.value || '');
     formData.append('sensor_decimals', document.getElementById(prefix + '_sensor_decimals')?.value || '');
+    formData.append('sensor_invert_sign', document.getElementById(prefix + '_sensor_invert_sign')?.checked ? '1' : '0');
+    formData.append('sensor_popup_switch', document.getElementById(prefix + '_sensor_popup_switch')?.value || '');
     formData.append('sensor_value_font', document.getElementById(prefix + '_sensor_value_font')?.value || '0');
     formData.append('popup_open_mode', document.getElementById(prefix + '_sensor_popup_open_mode')?.value || '1');
     formData.append('sensor_display_mode', document.getElementById(prefix + '_sensor_display_mode')?.value || '0');
@@ -229,6 +235,10 @@
     if (unitEl) unitEl.value = '';
     const decEl = document.getElementById(prefix + '_sensor_decimals');
     if (decEl) decEl.value = '';
+    const invEl = document.getElementById(prefix + '_sensor_invert_sign');
+    if (invEl) invEl.checked = false;
+    const swEl = document.getElementById(prefix + '_sensor_popup_switch');
+    if (swEl) swEl.value = '';
     const fontEl = document.getElementById(prefix + '_sensor_value_font');
     if (fontEl) fontEl.value = '0';
     const popupModeEl = document.getElementById(prefix + '_sensor_popup_open_mode');

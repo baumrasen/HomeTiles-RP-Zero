@@ -65,7 +65,11 @@ void append_power_flow_fields_html(String& html, const String& tab_id) {
                {"flow_grid_export_entity", PowerFlowLabel::GridExportPower, nullptr, true},
                {"flow_battery_entity", PowerFlowLabel::BatteryPower, "flow_battery_invert", false},
                {"flow_battery_charge_entity", PowerFlowLabel::BatteryCharge, nullptr, false},
-               {"flow_home_entity", PowerFlowLabel::HomePower, nullptr, false}};
+               {"flow_home_entity", PowerFlowLabel::HomePower, nullptr, false},
+               {"flow_daily_pv_entity", PowerFlowLabel::DailyPv, nullptr, true},
+               {"flow_daily_export_entity", PowerFlowLabel::DailyExport, nullptr, true},
+               {"flow_daily_import_entity", PowerFlowLabel::DailyImport, nullptr, true},
+               {"flow_daily_home_entity", PowerFlowLabel::DailyHome, nullptr, true}};
   for (const auto& node : nodes) {
     if (node.extended_only) html += "                <div class=\"flow-extended-only\">\n";
     html += "                ";

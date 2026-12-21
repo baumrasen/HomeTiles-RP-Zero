@@ -186,6 +186,8 @@
       prefix + '_binary_sensor_popup_open_mode');
       const unitInput = document.getElementById(prefix + '_sensor_unit');
       const decimalsInput = document.getElementById(prefix + '_sensor_decimals');
+      const sensorInvertSignCheck = document.getElementById(prefix + '_sensor_invert_sign');
+      const sensorPopupSwitchSelect = document.getElementById(prefix + '_sensor_popup_switch');
       const valueFontSelect = document.getElementById(prefix + '_sensor_value_font');
       const sensorPopupModeSelect = document.getElementById(prefix + '_sensor_popup_open_mode');
       const displayModeSelect = document.getElementById(prefix + '_sensor_display_mode');
@@ -217,6 +219,7 @@
     const switchSelect = document.getElementById(prefix + '_switch_entity');
     const switchStyleSelect = document.getElementById(prefix + '_switch_style');
     const switchPopupModeSelect = document.getElementById(prefix + '_switch_popup_open_mode');
+    const switchPopupOnlyCheck = document.getElementById(prefix + '_switch_popup_only');
     const mediaSelect = document.getElementById(prefix + '_media_entity');
     const climateSelect = document.getElementById(prefix + '_climate_entity');
     const coverSelect = document.getElementById(prefix + '_cover_entity');
@@ -355,6 +358,8 @@
     }
     bindLive(weatherPopupModeSelect, 'change', 'weatherPopupMode', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(weatherColoredIconsCheck, 'change', 'weatherColoredIcons', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(sensorInvertSignCheck, 'change', 'sensorInvertSign', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(sensorPopupSwitchSelect, 'change', 'sensorPopupSwitch', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energySelect, 'change', 'energyEntity', () => {
       maybeFillTitleFromEnergy(tab);
       updateTilePreview(tab);
@@ -428,6 +433,7 @@
     // A camera map's interval.
     bindLive(document.getElementById(prefix + '_vacuum_every'), 'change', 'vacuumEvery', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(switchPopupModeSelect, 'change', 'switchPopupMode', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(switchPopupOnlyCheck, 'change', 'switchPopupOnly', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(mediaSelect, 'change', 'mediaEntity', () => { maybeFillTitleFromMedia(tab); updateTilePreview(tab); updateMediaValuePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(climateSelect, 'change', 'climateEntity', () => {
       maybeFillTitleFromEntity(tab, '_climate_entity');
@@ -480,6 +486,8 @@
     // Power flow: the node sensors and the options (types/power_flow).
     for (const field of ['flow_pv_entity', 'flow_pv_secondary_entity', 'flow_grid_entity', 'flow_grid_export_entity',
                          'flow_battery_entity', 'flow_battery_charge_entity', 'flow_home_entity',
+                         'flow_daily_pv_entity', 'flow_daily_export_entity', 'flow_daily_import_entity',
+                         'flow_daily_home_entity',
                          'flow_header', 'flow_card', 'flow_grid_invert', 'flow_battery_invert',
                          'flow_extended', 'flow_value_font']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {

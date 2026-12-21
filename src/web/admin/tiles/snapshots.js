@@ -212,6 +212,15 @@
     if (Number(tile.type) === 12 && snapshot?.weather_colored_icons !== undefined) {
       tile.sensor_display_mode = ['0','false'].includes(String(snapshot.weather_colored_icons)) ? 1 : 0;
     }
+    if (Number(tile.type) === 5 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'switch_popup_only')) {
+      tile.sensor_display_mode = ['1', 'true', 'on'].includes(String(snapshot.switch_popup_only)) ? 1 : 0;
+    }
+    if (Number(tile.type) === 1 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'sensor_invert_sign')) {
+      tile.key_modifier = ['1', 'true', 'on'].includes(String(snapshot.sensor_invert_sign)) ? 1 : 0;
+    }
+    if (Number(tile.type) === 1 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'sensor_popup_switch')) {
+      tile.flow_entities = snapshot.sensor_popup_switch || '';
+    }
     tiles[index] = tile;
     tilesData[tab] = tiles;
   }

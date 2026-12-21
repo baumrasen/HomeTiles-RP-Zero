@@ -1065,6 +1065,8 @@
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
+      fd.append('sensor_invert_sign', Number(tile.key_modifier) === 1 ? '1' : '0');
+      fd.append('sensor_popup_switch', tile.flow_entities || '');
     } else if (safeType >= 21 && safeType <= 23) {
       const kind = ['number', 'select', 'datetime'][safeType - 21];
       fd.append(kind + '_entity', tile.sensor_entity || tile[kind + '_entity'] || '');
@@ -1101,6 +1103,7 @@
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
+      fd.append('switch_popup_only', Number(tile.sensor_display_mode) === 1 ? '1' : '0');
     } else if (safeType === 8) {
       fd.append('tile_border', Number(tile.sensor_display_mode) === 1 ? '0' : '1');
     } else if (safeType === 10) {

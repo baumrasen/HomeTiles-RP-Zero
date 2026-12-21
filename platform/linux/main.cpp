@@ -15,6 +15,7 @@
 #include "drivers/display_backend.h"
 #include "drivers/input_evdev.h"
 #include "link_pairing.h"
+#include "linux_audio.h"
 #include "runtime_bridge.h"
 #include "runtime_config.h"
 #include "weather_detail_tile.h"
@@ -22,6 +23,7 @@
 #include "web_server_linux.h"
 
 #include "src/audio/audio_out.h"
+#include "src/audio/speaker.h"
 #include "src/core/config/config_manager.h"
 #include "src/core/firmware/firmware_version.h"
 #include "src/core/i18n/i18n.h"
@@ -149,6 +151,12 @@ struct AppState {
   lv_obj_t* status_label = nullptr;
   lv_obj_t* notify_btn = nullptr;
   lv_obj_t* notify_label = nullptr;
+  lv_obj_t* header_notify_pill = nullptr;
+  lv_obj_t* header_notify_icon = nullptr;
+  lv_obj_t* header_notify_text = nullptr;
+  int32_t header_notify_left_x = 0;
+  int32_t header_notify_max_w = 0;
+  int16_t last_card_s = -99;
   lv_obj_t* notify_overlay = nullptr;
   lv_obj_t* timer_overlay = nullptr;
   lv_obj_t* timer_list_cont = nullptr;
@@ -309,6 +317,36 @@ void serviceGraphRefresh(AppState& app) {
   }
 }
 
+void subscribeAllFolderEntityTopics(BridgeWorker& bridge, const TileGridConfig& active_grid) {
+  std::vector<std::string> sensor_entities;
+  std::vector<std::string> weather_entities;
+  std::vector<std::string> control_entities;
+  std::vector<std::string> media_entities;
+  auto collectOne = [&](const TileGridConfig& g) {
+    collectGridEntities(g, sensor_entities, weather_entities, &control_entities, &media_entities);
+  };
+  collectOne(active_grid);
+  for (const FolderEntry& folder : tileConfig.getFolders()) {
+    TileGridConfig fg;
+    if (tileConfig.loadFolderGrid(folder.id, fg)) {
+      collectOne(fg);
+    }
+  }
+  for (const auto& ent : sensor_entities) {
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, "state"));
+  }
+  for (const auto& ent : weather_entities) {
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, "weather"));
+  }
+  for (const auto& ent : control_entities) {
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, "control"));
+  }
+  for (const auto& ent : media_entities) {
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, "state_fast"));
+    bridge.enqueueSubscribe(buildStatestreamTopic(ent, bridge_images::coverSuffix()));
+  }
+}
+
 void subscribeGridAndBridgeTopics(BridgeWorker& bridge, const TileGridConfig& grid,
                                   bool announce, const LinkPairingManager* pairing = nullptr) {
   const std::string did = bridge.deviceId();
@@ -316,6 +354,7 @@ void subscribeGridAndBridgeTopics(BridgeWorker& bridge, const TileGridConfig& gr
   bridge.enqueueSubscribe(cfg_base + "/bridge/apply");
   bridge.enqueueSubscribe(cfg_base + "/bridge/icons");
   bridge.enqueueSubscribe(cfg_base + "/history/response");
+  bridge.enqueueSubscribe(cfg_base + "/energy/response");
   const std::string dev_base(mqttTopics.deviceBase().c_str());
   if (!dev_base.empty()) {
     bridge.enqueueSubscribe(dev_base + "/stat/value");
@@ -327,8 +366,12 @@ void subscribeGridAndBridgeTopics(BridgeWorker& bridge, const TileGridConfig& gr
     if (const char* msg_topic = panel_messages::commandTopic()) {
       bridge.enqueueSubscribe(msg_topic);
     }
+    if (const char* audio_topic = speaker::commandTopic(); audio_topic && audio_topic[0]) {
+      bridge.enqueueSubscribe(audio_topic);
+    }
   }
   subscribeGridEntityTopics(bridge, grid);
+  subscribeAllFolderEntityTopics(bridge, grid);
 
   if (announce) {
     const DeviceConfig cfg = configManager.getConfig();
@@ -1235,20 +1278,70 @@ void onNotifyBellClicked(lv_event_t* e) {
 
 void refreshNotifyBell(AppState& app) {
   const uint32_t gen = panel_messages::generation();
-  if (gen == app.last_msg_gen) return;
+  const int16_t card_s = message_settings::get().card_s;
+  if (gen == app.last_msg_gen && card_s == app.last_card_s) return;
   app.last_msg_gen = gen;
-  if (!app.notify_btn || !app.notify_label) return;
+  app.last_card_s = card_s;
   const uint8_t cnt = panel_messages::count();
+  const bool header_mode = (card_s == message_settings::kCardHeaderBar);
+
   if (cnt == 0) {
-    lv_obj_set_hidden(app.notify_btn, true);
+    if (app.notify_btn) lv_obj_set_hidden(app.notify_btn, true);
+    if (app.header_notify_pill) lv_obj_set_hidden(app.header_notify_pill, true);
     return;
   }
+
   panel_message::Message latest{};
-  uint32_t bg = 0xFF9800;
-  if (panel_messages::at(0, &latest) && latest.has_color) {
-    bg = latest.color;
+  const bool has_latest = panel_messages::at(0, &latest);
+  uint32_t accent = (has_latest && latest.has_color) ? latest.color : 0xFF9800;
+
+  if (header_mode && app.header_notify_pill && app.header_notify_text && app.header_notify_max_w >= 140) {
+    if (app.notify_btn) lv_obj_set_hidden(app.notify_btn, true);
+    // Blend 22% accent over dark card surface for a clean, legible pill.
+    const uint32_t base = ui_theme::card();
+    const uint8_t br = (base >> 16) & 0xFF, bgc = (base >> 8) & 0xFF, bb = base & 0xFF;
+    const uint8_t ar = (accent >> 16) & 0xFF, ag = (accent >> 8) & 0xFF, ab = accent & 0xFF;
+    const uint32_t pill_bg =
+        (static_cast<uint32_t>((br * 78 + ar * 22) / 100) << 16) |
+        (static_cast<uint32_t>((bgc * 78 + ag * 22) / 100) << 8) |
+        static_cast<uint32_t>((bb * 78 + ab * 22) / 100);
+    lv_obj_set_style_bg_color(app.header_notify_pill, lv_color_hex(pill_bg), 0);
+    lv_obj_set_style_border_color(app.header_notify_pill, lv_color_hex(accent), 0);
+
+    if (app.header_notify_icon) {
+      String icon_name = (has_latest && latest.icon[0]) ? normalizeMdiIconName(latest.icon) : String("bell-ring-outline");
+      String glyph = getMdiChar(icon_name);
+      if (!glyph.length()) glyph = getMdiChar("bell-ring-outline");
+      if (glyph.length()) {
+        lv_label_set_text(app.header_notify_icon, glyph.c_str());
+        lv_obj_set_style_text_color(app.header_notify_icon, lv_color_hex(accent), 0);
+        lv_obj_set_hidden(app.header_notify_icon, false);
+      } else {
+        lv_obj_set_hidden(app.header_notify_icon, true);
+      }
+    }
+
+    std::string text = (has_latest && latest.text[0]) ? std::string(latest.text) : std::string("Benachrichtigung");
+    if (cnt > 1) {
+      text += " (+" + std::to_string(cnt - 1) + ")";
+    }
+    const int32_t text_max_w = std::max<int32_t>(60, app.header_notify_max_w - 92);
+    lv_obj_set_style_max_width(app.header_notify_text, text_max_w, 0);
+    lv_label_set_text(app.header_notify_text, text.c_str());
+    lv_obj_set_hidden(app.header_notify_pill, false);
+    lv_obj_update_layout(app.header_notify_pill);
+    const int32_t pill_w = lv_obj_get_width(app.header_notify_pill);
+    const int32_t pill_h = lv_obj_get_height(app.header_notify_pill);
+    const int32_t bar_h = lv_obj_get_content_height(app.head_bar);
+    const int32_t cx = app.header_notify_left_x + std::max<int32_t>(0, (app.header_notify_max_w - pill_w) / 2);
+    const int32_t cy = std::max<int32_t>(0, (bar_h - pill_h) / 2);
+    lv_obj_set_pos(app.header_notify_pill, cx, cy);
+    return;
   }
-  lv_obj_set_style_bg_color(app.notify_btn, lv_color_hex(bg), 0);
+
+  if (app.header_notify_pill) lv_obj_set_hidden(app.header_notify_pill, true);
+  if (!app.notify_btn || !app.notify_label) return;
+  lv_obj_set_style_bg_color(app.notify_btn, lv_color_hex(accent), 0);
   char buf[24];
   std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(cnt));
   lv_label_set_text(app.notify_label, buf);
@@ -1414,6 +1507,16 @@ void buildScreen(AppState& app) {
 
   lv_obj_t* scr = lv_screen_active();
   lv_obj_clean(scr);
+  app.head_bar = nullptr;
+  app.status_label = nullptr;
+  app.notify_btn = nullptr;
+  app.notify_label = nullptr;
+  app.header_notify_pill = nullptr;
+  app.header_notify_icon = nullptr;
+  app.header_notify_text = nullptr;
+  app.grid_container = nullptr;
+  app.swipe_hint_pill = nullptr;
+  app.swipe_hint_label = nullptr;
   lv_obj_set_style_bg_color(scr, lv_color_hex(ui_theme::screen()), 0);
   lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
   lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
@@ -1519,8 +1622,6 @@ void buildScreen(AppState& app) {
   lv_obj_set_style_text_font(app.notify_label, &ui_font_20, 0);
   lv_obj_set_style_text_color(app.notify_label, lv_color_hex(0xFFFFFF), 0);
   lv_obj_set_hidden(app.notify_btn, true);
-  app.last_msg_gen = UINT32_MAX;
-  refreshNotifyBell(app);
 
   lv_obj_t* theme_btn = lv_button_create(controls);
   lv_obj_set_style_bg_color(theme_btn, lv_color_hex(0x3A3A3C), 0);
@@ -1538,6 +1639,45 @@ void buildScreen(AppState& app) {
     lv_obj_set_style_text_font(theme_lbl, &ui_font_20, 0);
   }
   lv_obj_set_style_text_color(theme_lbl, lv_color_hex(0xFFFFFF), 0);
+
+  // Measure the free middle span of the top bar (between title and right controls)
+  // for inline header notifications (message_settings::kCardHeaderBar).
+  lv_obj_update_layout(app.head_bar);
+  const int32_t title_right = lv_obj_get_x2(title_lbl);
+  const int32_t controls_left = lv_obj_get_x(controls);
+  app.header_notify_left_x = title_right + 28;
+  app.header_notify_max_w = std::max<int32_t>(0, controls_left - 24 - app.header_notify_left_x);
+
+  app.header_notify_pill = lv_button_create(app.head_bar);
+  lv_obj_set_size(app.header_notify_pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_style_max_width(app.header_notify_pill, std::max<int32_t>(120, app.header_notify_max_w), 0);
+  lv_obj_set_style_bg_color(app.header_notify_pill, lv_color_hex(0x3A2810), 0);
+  lv_obj_set_style_bg_opa(app.header_notify_pill, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_color(app.header_notify_pill, lv_color_hex(0xFF9800), 0);
+  lv_obj_set_style_border_width(app.header_notify_pill, 2, 0);
+  lv_obj_set_style_radius(app.header_notify_pill, 18, 0);
+  lv_obj_set_style_pad_hor(app.header_notify_pill, 18, 0);
+  lv_obj_set_style_pad_ver(app.header_notify_pill, 8, 0);
+  lv_obj_set_style_shadow_width(app.header_notify_pill, 0, 0);
+  lv_obj_set_flex_flow(app.header_notify_pill, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(app.header_notify_pill, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(app.header_notify_pill, 12, 0);
+  lv_obj_add_event_cb(app.header_notify_pill, onNotifyBellClicked, LV_EVENT_CLICKED, &app);
+
+  app.header_notify_icon = lv_label_create(app.header_notify_pill);
+  lv_label_set_text(app.header_notify_icon, "");
+  lv_obj_set_style_text_font(app.header_notify_icon, FONT_MDI_ICONS, 0);
+  lv_obj_set_style_text_color(app.header_notify_icon, lv_color_hex(0xFF9800), 0);
+
+  app.header_notify_text = lv_label_create(app.header_notify_pill);
+  lv_label_set_text(app.header_notify_text, "");
+  lv_label_set_long_mode(app.header_notify_text, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_font(app.header_notify_text, &ui_font_20, 0);
+  lv_obj_set_style_text_color(app.header_notify_text, lv_color_hex(ui_theme::text()), 0);
+  lv_obj_set_hidden(app.header_notify_pill, true);
+  app.last_msg_gen = UINT32_MAX;
+  app.last_card_s = -99;
+  refreshNotifyBell(app);
 
   // LVGL Grid container matching HomeTiles grid_layout geometry.
   app.col_dsc.assign(grid.cols + 1, LV_GRID_TEMPLATE_LAST);
@@ -1614,6 +1754,7 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   std::signal(SIGINT, handleSignal);
   std::signal(SIGTERM, handleSignal);
+  std::signal(SIGPIPE, SIG_IGN);
   std::signal(SIGSEGV, handleSignal);
   std::signal(SIGABRT, handleSignal);
   std::signal(SIGBUS, handleSignal);
@@ -1652,6 +1793,7 @@ int main(int argc, char** argv) {
     mqttTopics.begin(ts);
   }
   message_settings::begin();
+  speaker::begin();
   audio_out::begin();
   screensaverConfig.load();
   ui_theme::set(has_config ? configManager.getConfig().theme : 0);
@@ -1871,6 +2013,11 @@ int main(int argc, char** argv) {
       bridge.enqueueSubscribe(topic);
     }
   });
+  setAudioPublishCallback([&](const std::string& topic, const std::string& payload, bool retain) {
+    if (!cfg.smoke_test) {
+      bridge.enqueuePublish(topic, payload, retain);
+    }
+  });
 
   for (lv_indev_t* indev = lv_indev_get_next(nullptr); indev; indev = lv_indev_get_next(indev)) {
     if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
@@ -1910,7 +2057,12 @@ int main(int argc, char** argv) {
         pairing.onLinkConnected(true, bridge);
       } else {
         pairing.onLinkConnected(false, bridge);
+        if (const char* conn_topic = mqttTopics.topic(TopicKey::STAT_CONN);
+            conn_topic && conn_topic[0]) {
+          bridge.enqueuePublish(conn_topic, "1", true);
+        }
         subscribeGridAndBridgeTopics(bridge, app.active_grid, true, &pairing);
+        speaker::onMqttConnected();
         scheduleGraphRefresh(app);
       }
     }
@@ -1918,6 +2070,7 @@ int main(int argc, char** argv) {
     const std::string apply_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/bridge/apply";
     const std::string icons_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/bridge/icons";
     const std::string hist_resp_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/history/response";
+    const std::string energy_resp_topic = "tab5_lvgl/config/" + bridge.deviceId() + "/energy/response";
     bridge.drainInbound([&](const InboundBridgeMessage& msg) {
       if (pairing.handleInboundMessage(msg.topic, msg.payload, bridge)) {
         return;
@@ -1928,8 +2081,18 @@ int main(int argc, char** argv) {
               msg.payload.size())) {
         return;
       }
+      if (speaker::handleMqttMessage(
+              msg.topic.c_str(),
+              reinterpret_cast<const uint8_t*>(msg.payload.data()),
+              msg.payload.size())) {
+        return;
+      }
       if (msg.topic == hist_resp_topic) {
         applyHistoryResponse(msg.payload);
+        return;
+      }
+      if (msg.topic == energy_resp_topic) {
+        applyEnergyResponse(msg.payload);
         return;
       }
       if (msg.topic == apply_topic) {
@@ -2022,6 +2185,7 @@ int main(int argc, char** argv) {
     process_camera_popup();
     camera_picture::service();
     calendar_store::process(4);
+    speaker::service();
     audio_out::service();
     voice_timers::checkExpired();
     {
@@ -2036,6 +2200,10 @@ int main(int argc, char** argv) {
     timer_tile::refresh();
     message_settings::service();
     message_banner::service();
+    if (hometiles_linux::serviceWeatherDetailEnrichment()) {
+      refreshSimpleWeatherEnrichment();
+    }
+    serviceLinuxEnergyPeriodic();
     refreshNotifyBell(app);
     serviceScreensaverAndSleep(app);
     serviceDashboardAutoCycle(app, cfg);

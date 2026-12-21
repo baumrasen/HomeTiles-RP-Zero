@@ -28,4 +28,13 @@ bool hasWeatherDetailSlot(uint8_t index);
 
 void applyWeatherDetailPayload(uint8_t index, const Tile& tile, const std::string& payload);
 
+// Non-blocking loop service: re-applies cached weather detail tiles when
+// background DWD ICON-D2 enrichment (rain %, wind speed/gusts/bearing, current WMO) arrives.
+// Returns true when fresh enrichment data was just applied.
+bool serviceWeatherDetailEnrichment();
+
+// Returns the localized DWD WMO current-weather description (e.g. "Bewölkung zunehmend")
+// for an entity matching the enriched station, or empty string if unavailable.
+std::string weatherDetailEnrichedSummary(const String& entity_id);
+
 }  // namespace hometiles_linux

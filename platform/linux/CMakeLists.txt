@@ -130,6 +130,7 @@ add_library(hometiles_linux_core STATIC
   runtime_bridge.cpp
   weather_detail_tile.cpp
   weather_anim.cpp
+  linux_audio.cpp
   weather_icon_packs.cpp
   link_pairing.cpp
   bridge_worker.cpp

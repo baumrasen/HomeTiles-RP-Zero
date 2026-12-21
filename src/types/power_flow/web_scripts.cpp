@@ -75,5 +75,11 @@ void append_power_flow_scripts(String& html) {
   append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::NodeHome));
   html += ",battery:";
   append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::NodeBattery));
+  html += ",shortExport:";
+  append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::ShortExport));
+  html += ",shortImport:";
+  append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::ShortImport));
+  html += ",shortHome:";
+  append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::ShortHome));
   html += "});\n  </script>\n";
 }

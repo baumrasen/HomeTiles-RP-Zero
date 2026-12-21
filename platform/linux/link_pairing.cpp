@@ -13,6 +13,8 @@
 #include "src/network/link/link_config.h"
 #include "src/ui/status/panel_messages.h"
 #include "src/ui/timers/voice_timers.h"
+#include "src/audio/speaker.h"
+#include "src/audio/speaker_contract.h"
 
 namespace hometiles_linux {
 
@@ -399,6 +401,10 @@ bool LinkPairingManager::handleSecureBridgeMessageUnlocked(const std::string& to
                body && body_len > 0 &&
                std::strcmp(header.name, "assist") == 0) {
       voice_timers::handleCommandPayload(body, body_len);
+    } else if (header.type == command_channel::MessageType::Data &&
+               body && body_len > 0 &&
+               std::strcmp(header.name, speaker_contract::kSealedDataName) == 0) {
+      speaker::handleCommandPayload(body, body_len);
     }
   }
   ht_crypto::secureZero(plaintext.data(), plaintext.size());

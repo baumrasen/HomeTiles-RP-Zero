@@ -265,8 +265,8 @@ bool card_showing() { return g_card != nullptr; }
 void service() {
   card_service();
   const int16_t card_s = message_settings::get().card_s;
-  // Switched off: the message only comes to the head pile.
-  if (card_s == message_settings::kCardOff) {
+  // Switched off or shown inline in the top header bar: no center card.
+  if (card_s == message_settings::kCardOff || card_s == message_settings::kCardHeaderBar) {
     g_wanted = false;
     card_drop();
     return;

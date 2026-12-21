@@ -18,7 +18,24 @@ void apply_sensor_fields_from_request(WebServer& server, Tile& tile) {
       decimals = static_cast<uint8_t>(dec);
     }
   }
+  if (server.hasArg("sensor_popup_switch")) {
+    tile.flow_entities = server.arg("sensor_popup_switch");
+    tile.flow_entities.trim();
+  } else if (server.hasArg("flow_entities")) {
+    tile.flow_entities = server.arg("flow_entities");
+    tile.flow_entities.trim();
+  }
   tile.sensor_decimals = decimals;
+  tile.key_modifier = 0;
+  if (server.hasArg("sensor_invert_sign")) {
+    String inv = server.arg("sensor_invert_sign");
+    inv.trim();
+    if (inv == "1" || inv.equalsIgnoreCase("true") || inv.equalsIgnoreCase("on")) {
+      tile.key_modifier = 1;
+    }
+  } else if (server.hasArg("key_modifier")) {
+    tile.key_modifier = (server.arg("key_modifier").toInt() == 1) ? 1 : 0;
+  }
   uint8_t value_font = 0;
   if (server.hasArg("sensor_value_font")) {
     int raw = server.arg("sensor_value_font").toInt();

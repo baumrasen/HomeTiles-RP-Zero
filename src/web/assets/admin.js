@@ -5762,6 +5762,15 @@ async function saveGestureEdge(select) {
     if (Number(tile.type) === 12 && snapshot?.weather_colored_icons !== undefined) {
       tile.sensor_display_mode = ['0','false'].includes(String(snapshot.weather_colored_icons)) ? 1 : 0;
     }
+    if (Number(tile.type) === 5 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'switch_popup_only')) {
+      tile.sensor_display_mode = ['1', 'true', 'on'].includes(String(snapshot.switch_popup_only)) ? 1 : 0;
+    }
+    if (Number(tile.type) === 1 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'sensor_invert_sign')) {
+      tile.key_modifier = ['1', 'true', 'on'].includes(String(snapshot.sensor_invert_sign)) ? 1 : 0;
+    }
+    if (Number(tile.type) === 1 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'sensor_popup_switch')) {
+      tile.flow_entities = snapshot.sensor_popup_switch || '';
+    }
     tiles[index] = tile;
     tilesData[tab] = tiles;
   }
@@ -8905,6 +8914,8 @@ async function saveGestureEdge(select) {
       prefix + '_binary_sensor_popup_open_mode');
       const unitInput = document.getElementById(prefix + '_sensor_unit');
       const decimalsInput = document.getElementById(prefix + '_sensor_decimals');
+      const sensorInvertSignCheck = document.getElementById(prefix + '_sensor_invert_sign');
+      const sensorPopupSwitchSelect = document.getElementById(prefix + '_sensor_popup_switch');
       const valueFontSelect = document.getElementById(prefix + '_sensor_value_font');
       const sensorPopupModeSelect = document.getElementById(prefix + '_sensor_popup_open_mode');
       const displayModeSelect = document.getElementById(prefix + '_sensor_display_mode');
@@ -8936,6 +8947,7 @@ async function saveGestureEdge(select) {
     const switchSelect = document.getElementById(prefix + '_switch_entity');
     const switchStyleSelect = document.getElementById(prefix + '_switch_style');
     const switchPopupModeSelect = document.getElementById(prefix + '_switch_popup_open_mode');
+    const switchPopupOnlyCheck = document.getElementById(prefix + '_switch_popup_only');
     const mediaSelect = document.getElementById(prefix + '_media_entity');
     const climateSelect = document.getElementById(prefix + '_climate_entity');
     const coverSelect = document.getElementById(prefix + '_cover_entity');
@@ -9074,6 +9086,8 @@ async function saveGestureEdge(select) {
     }
     bindLive(weatherPopupModeSelect, 'change', 'weatherPopupMode', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(weatherColoredIconsCheck, 'change', 'weatherColoredIcons', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(sensorInvertSignCheck, 'change', 'sensorInvertSign', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(sensorPopupSwitchSelect, 'change', 'sensorPopupSwitch', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energySelect, 'change', 'energyEntity', () => {
       maybeFillTitleFromEnergy(tab);
       updateTilePreview(tab);
@@ -9147,6 +9161,7 @@ async function saveGestureEdge(select) {
     // A camera map's interval.
     bindLive(document.getElementById(prefix + '_vacuum_every'), 'change', 'vacuumEvery', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(switchPopupModeSelect, 'change', 'switchPopupMode', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(switchPopupOnlyCheck, 'change', 'switchPopupOnly', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(mediaSelect, 'change', 'mediaEntity', () => { maybeFillTitleFromMedia(tab); updateTilePreview(tab); updateMediaValuePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(climateSelect, 'change', 'climateEntity', () => {
       maybeFillTitleFromEntity(tab, '_climate_entity');
@@ -9199,6 +9214,8 @@ async function saveGestureEdge(select) {
     // Power flow: the node sensors and the options (types/power_flow).
     for (const field of ['flow_pv_entity', 'flow_pv_secondary_entity', 'flow_grid_entity', 'flow_grid_export_entity',
                          'flow_battery_entity', 'flow_battery_charge_entity', 'flow_home_entity',
+                         'flow_daily_pv_entity', 'flow_daily_export_entity', 'flow_daily_import_entity',
+                         'flow_daily_home_entity',
                          'flow_header', 'flow_card', 'flow_grid_invert', 'flow_battery_invert',
                          'flow_extended', 'flow_value_font']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
@@ -11584,6 +11601,8 @@ async function saveGestureEdge(select) {
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
+      fd.append('sensor_invert_sign', Number(tile.key_modifier) === 1 ? '1' : '0');
+      fd.append('sensor_popup_switch', tile.flow_entities || '');
     } else if (safeType >= 21 && safeType <= 23) {
       const kind = ['number', 'select', 'datetime'][safeType - 21];
       fd.append(kind + '_entity', tile.sensor_entity || tile[kind + '_entity'] || '');
@@ -11620,6 +11639,7 @@ async function saveGestureEdge(select) {
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
+      fd.append('switch_popup_only', Number(tile.sensor_display_mode) === 1 ? '1' : '0');
     } else if (safeType === 8) {
       fd.append('tile_border', Number(tile.sensor_display_mode) === 1 ? '0' : '1');
     } else if (safeType === 10) {
@@ -18569,6 +18589,10 @@ function maybeFillTitleFromSensor(tab) {
     if (unitEl) unitEl.value = data.sensor_unit || '';
     const decEl = document.getElementById(prefix + '_sensor_decimals');
     if (decEl) decEl.value = (data.sensor_decimals !== undefined && data.sensor_decimals >= 0) ? data.sensor_decimals : '';
+    const invEl = document.getElementById(prefix + '_sensor_invert_sign');
+    if (invEl) invEl.checked = Number(data.key_modifier) === 1;
+    const swEl = document.getElementById(prefix + '_sensor_popup_switch');
+    if (swEl) swEl.value = data.flow_entities || '';
     const fontEl = document.getElementById(prefix + '_sensor_value_font');
     if (fontEl) fontEl.value = (data.sensor_value_font !== undefined) ? String(data.sensor_value_font) : '0';
     const popupModeEl = document.getElementById(prefix + '_sensor_popup_open_mode');
@@ -18602,6 +18626,8 @@ function maybeFillTitleFromSensor(tab) {
     formData.append('sensor_entity', document.getElementById(prefix + '_sensor_entity')?.value || '');
     formData.append('sensor_unit', document.getElementById(prefix + '_sensor_unit')?.value || '');
     formData.append('sensor_decimals', document.getElementById(prefix + '_sensor_decimals')?.value || '');
+    formData.append('sensor_invert_sign', document.getElementById(prefix + '_sensor_invert_sign')?.checked ? '1' : '0');
+    formData.append('sensor_popup_switch', document.getElementById(prefix + '_sensor_popup_switch')?.value || '');
     formData.append('sensor_value_font', document.getElementById(prefix + '_sensor_value_font')?.value || '0');
     formData.append('popup_open_mode', document.getElementById(prefix + '_sensor_popup_open_mode')?.value || '1');
     formData.append('sensor_display_mode', document.getElementById(prefix + '_sensor_display_mode')?.value || '0');
@@ -18623,6 +18649,10 @@ function maybeFillTitleFromSensor(tab) {
     if (unitEl) unitEl.value = '';
     const decEl = document.getElementById(prefix + '_sensor_decimals');
     if (decEl) decEl.value = '';
+    const invEl = document.getElementById(prefix + '_sensor_invert_sign');
+    if (invEl) invEl.checked = false;
+    const swEl = document.getElementById(prefix + '_sensor_popup_switch');
+    if (swEl) swEl.value = '';
     const fontEl = document.getElementById(prefix + '_sensor_value_font');
     if (fontEl) fontEl.value = '0';
     const popupModeEl = document.getElementById(prefix + '_sensor_popup_open_mode');
@@ -18781,7 +18811,8 @@ function maybeFillTitleFromEnergy(tab) {
   // in Home Assistant's order; lines after the five pickers are kept.
   const POWER_FLOW_TILE_TYPE = 28;
   const POWER_FLOW_FIELDS = Object.freeze(['flow_pv_entity', 'flow_grid_entity', 'flow_battery_entity',
-    'flow_battery_charge_entity', 'flow_home_entity', 'flow_grid_export_entity', 'flow_pv_secondary_entity']);
+    'flow_battery_charge_entity', 'flow_home_entity', 'flow_grid_export_entity', 'flow_pv_secondary_entity',
+    'flow_daily_pv_entity', 'flow_daily_export_entity', 'flow_daily_import_entity', 'flow_daily_home_entity']);
   // key_code bits (tile_config.h kFlow*Bit); the card checkbox is the
   // inverse of the stored "no card" bit.
   const POWER_FLOW_OPTIONS = Object.freeze([['flow_header', 1], ['flow_no_card', 2], ['flow_grid_invert', 4],
@@ -19097,7 +19128,8 @@ function maybeFillTitleFromEnergy(tab) {
 
     const lines = powerFlowLines(tile?.flow_entities);
     const entity = { pv: lines[0] || '', grid: lines[1] || '', bat: lines[2] || '', charge: lines[3] || '',
-      home: lines[4] || '', gridExport: lines[5] || '', pvSecondary: lines[6] || '' };
+      home: lines[4] || '', gridExport: lines[5] || '', pvSecondary: lines[6] || '',
+      dailyPv: lines[7] || '', dailyExport: lines[8] || '', dailyImport: lines[9] || '', dailyHome: lines[10] || '' };
     const values = meta?.values || {}, units = meta?.units || {}, icons = meta?.icons || {};
     const watts = id => {
       if (!id) return null;
@@ -19119,7 +19151,7 @@ function maybeFillTitleFromEnergy(tab) {
       const text = panelRoleHex('text', light ? '#1A1A1A' : '#FFFFFF');
       const muted = light ? '#6B7280' : '#9CA3AF';
       const labels = typeof POWER_FLOW_NODE_LABELS !== 'undefined' ? POWER_FLOW_NODE_LABELS
-        : { pv: 'PV', grid: 'Grid', home: 'Home', battery: 'Battery' };
+        : { pv: 'PV', grid: 'Grid', home: 'Home', battery: 'Battery', shortExport: 'Export', shortImport: 'Import', shortHome: 'Home' };
       const shown = { pv: !!entity.pv, grid: !!(entity.grid || entity.gridExport),
         battery: !!(entity.bat || entity.charge), home: Object.values(entity).some(Boolean) };
       const top = (bits & 1) ? 40 : 8;
@@ -19242,6 +19274,32 @@ function maybeFillTitleFromEnergy(tab) {
           'px;font-size:' + L.valuePx + 'px;color:' + text + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
           escapeHtml(tile.title) + '</div>';
       }
+      // Optional daily energy totals in top-left (PV, Export) and top-right (Import, Home) corners.
+      const fmtKwh = id => {
+        if (!id) return null;
+        const n = powerFlowNumber(values[id]);
+        if (n === null) return '--';
+        const u = String(units[id] || '').trim();
+        const kwh = /^wh$/i.test(u) ? n / 1000 : n;
+        return formatLocalizedNumber(kwh, 1) + ' kWh';
+      };
+      const cornerW = Math.max(96, r(ox - R - edgeX - 8));
+      const cornerTop = r(top + 10);
+      const dailyValPx = fontChoiceMap[Number(tile?.sensor_value_font)] || 24;
+      const dailyStep = Math.round(dailyValPx * 2.2 + 34);
+      const drawDailyBlock = (x, y, align, color, titleText, valText) => {
+        html += '<div style="position:absolute;left:' + r(x) + 'px;top:' + r(y) + 'px;width:' + cornerW +
+          'px;text-align:' + align + ';line-height:1.18">' +
+          '<div style="font-size:15px;color:' + color + ';opacity:0.9">' + escapeHtml(titleText) + '</div>' +
+          '<div style="font-size:' + dailyValPx + 'px;font-weight:600;color:' + text + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
+          escapeHtml(valText) + '</div></div>';
+      };
+      let ly = cornerTop;
+      if (entity.dailyPv) { drawDailyBlock(edgeX, ly, 'left', POWER_FLOW_COLORS.pv, labels.pv, fmtKwh(entity.dailyPv)); ly += dailyStep; }
+      if (entity.dailyExport) { drawDailyBlock(edgeX, ly, 'left', POWER_FLOW_COLORS.gridReturn, labels.shortExport || 'Export', fmtKwh(entity.dailyExport)); }
+      let ry = cornerTop;
+      if (entity.dailyImport) { drawDailyBlock(width - edgeX - cornerW, ry, 'right', POWER_FLOW_COLORS.grid, labels.shortImport || 'Import', fmtKwh(entity.dailyImport)); ry += dailyStep; }
+      if (entity.dailyHome) { drawDailyBlock(width - edgeX - cornerW, ry, 'right', muted, labels.shortHome || labels.home, fmtKwh(entity.dailyHome)); }
       el.insertAdjacentHTML('afterbegin', '<div class="power-flow-preview" style="position:absolute;left:0;top:0;width:' +
         width.toFixed(2) + 'px;height:' + height.toFixed(2) + 'px;transform:scale(' + scale + ');transform-origin:0 0;' +
         'pointer-events:none"><svg width="' + width.toFixed(2) + '" height="' + height.toFixed(2) +
@@ -21043,6 +21101,8 @@ function maybeFillTitleFromSwitch(tab) {
     if (popupModeEl) {
       popupModeEl.value = (data.popup_open_mode !== undefined) ? String(data.popup_open_mode) : '1';
     }
+    const popupOnlyEl = document.getElementById(prefix + '_switch_popup_only');
+    if (popupOnlyEl) popupOnlyEl.checked = Number(data.sensor_display_mode) === 1;
     syncSwitchChoices(tab);
     maybeFillTitleFromSwitch(tab);
   }
@@ -21056,6 +21116,7 @@ function maybeFillTitleFromSwitch(tab) {
     formData.append('bar_orientation', document.getElementById(prefix + '_switch_orientation')?.value === '1' ? '1' : '0');
     formData.append('sensor_value_font', switchValueFont(document.getElementById(prefix + '_switch_value_font')?.value));
     formData.append('popup_open_mode', document.getElementById(prefix + '_switch_popup_open_mode')?.value || '1');
+    formData.append('switch_popup_only', document.getElementById(prefix + '_switch_popup_only')?.checked ? '1' : '0');
   }
 
   function resetSwitchFields(tab) {
@@ -21071,6 +21132,8 @@ function maybeFillTitleFromSwitch(tab) {
     if (fontEl) fontEl.value = '0';
     const popupModeEl = document.getElementById(prefix + '_switch_popup_open_mode');
     if (popupModeEl) popupModeEl.value = '1';
+    const popupOnlyEl = document.getElementById(prefix + '_switch_popup_only');
+    if (popupOnlyEl) popupOnlyEl.checked = false;
     syncSwitchChoices(tab);
   }
 

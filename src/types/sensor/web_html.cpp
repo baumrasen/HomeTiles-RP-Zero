@@ -44,7 +44,14 @@ void append_sensor_fields_html(String& html, const String& tab_id) {
                 <input type="number" id=")html";
   html += tab_id;
   html += R"html(_sensor_decimals" min="0" max="6" step="1">
+                <label class="checkbox-label"><input type="checkbox" id=")html";
+  html += tab_id;
+  html += R"html(_sensor_invert_sign"> )html";
+  html += tr.sensor_invert_sign;
+  html += R"html(</label>
 )html";
+  appendEntityPickerField(html, tab_id, "sensor_popup_switch", tr.sensor_popup_switch, "switches");
+  html += "\n";
   // The stored display mode; the choices below set it.
   html += R"html(                <select class="hidden" id=")html";
   html += tab_id;

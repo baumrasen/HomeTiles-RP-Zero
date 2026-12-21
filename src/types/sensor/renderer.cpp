@@ -213,6 +213,7 @@ struct SensorEventData {
   bool editable = false;
   // Per-tile icon colors for the popup header icon.
   String icon_colors;
+  String switch_entity;
 };
 
 static bool is_disabled_token(const String& value);
@@ -270,6 +271,7 @@ static void sensor_popup_click_cb(lv_event_t* e) {
   init.state_history_mode = popup_state_history(data->entity_id, init.value, init.unit);
   init.editable = data->editable;
   init.icon_colors = data->icon_colors;
+  init.switch_entity = data->switch_entity;
   if (init.editable) {
     const EditableValue value = parse_editable_value(haBridgeConfig.findEditableValue(data->entity_id));
     init.value = value.state; init.unit = value.unit;
@@ -662,7 +664,8 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
       tile.sensor_decimals,
       tileBgColorOrDefault(tile, tileDefaultBgColor()),
       tileTypeIsEditableValue(tile.type),
-      tile.icon_colors
+      tile.icon_colors,
+      tile.type == TILE_SENSOR ? tile.flow_entities : String()
     };
 
     // Never (#158): no popup on a tap or a long press; the data stays for the

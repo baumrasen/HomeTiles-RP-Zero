@@ -3,7 +3,8 @@
   // in Home Assistant's order; lines after the five pickers are kept.
   const POWER_FLOW_TILE_TYPE = 28;
   const POWER_FLOW_FIELDS = Object.freeze(['flow_pv_entity', 'flow_grid_entity', 'flow_battery_entity',
-    'flow_battery_charge_entity', 'flow_home_entity', 'flow_grid_export_entity', 'flow_pv_secondary_entity']);
+    'flow_battery_charge_entity', 'flow_home_entity', 'flow_grid_export_entity', 'flow_pv_secondary_entity',
+    'flow_daily_pv_entity', 'flow_daily_export_entity', 'flow_daily_import_entity', 'flow_daily_home_entity']);
   // key_code bits (tile_config.h kFlow*Bit); the card checkbox is the
   // inverse of the stored "no card" bit.
   const POWER_FLOW_OPTIONS = Object.freeze([['flow_header', 1], ['flow_no_card', 2], ['flow_grid_invert', 4],
@@ -319,7 +320,8 @@
 
     const lines = powerFlowLines(tile?.flow_entities);
     const entity = { pv: lines[0] || '', grid: lines[1] || '', bat: lines[2] || '', charge: lines[3] || '',
-      home: lines[4] || '', gridExport: lines[5] || '', pvSecondary: lines[6] || '' };
+      home: lines[4] || '', gridExport: lines[5] || '', pvSecondary: lines[6] || '',
+      dailyPv: lines[7] || '', dailyExport: lines[8] || '', dailyImport: lines[9] || '', dailyHome: lines[10] || '' };
     const values = meta?.values || {}, units = meta?.units || {}, icons = meta?.icons || {};
     const watts = id => {
       if (!id) return null;
@@ -341,7 +343,7 @@
       const text = panelRoleHex('text', light ? '#1A1A1A' : '#FFFFFF');
       const muted = light ? '#6B7280' : '#9CA3AF';
       const labels = typeof POWER_FLOW_NODE_LABELS !== 'undefined' ? POWER_FLOW_NODE_LABELS
-        : { pv: 'PV', grid: 'Grid', home: 'Home', battery: 'Battery' };
+        : { pv: 'PV', grid: 'Grid', home: 'Home', battery: 'Battery', shortExport: 'Export', shortImport: 'Import', shortHome: 'Home' };
       const shown = { pv: !!entity.pv, grid: !!(entity.grid || entity.gridExport),
         battery: !!(entity.bat || entity.charge), home: Object.values(entity).some(Boolean) };
       const top = (bits & 1) ? 40 : 8;
@@ -464,6 +466,32 @@
           'px;font-size:' + L.valuePx + 'px;color:' + text + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
           escapeHtml(tile.title) + '</div>';
       }
+      // Optional daily energy totals in top-left (PV, Export) and top-right (Import, Home) corners.
+      const fmtKwh = id => {
+        if (!id) return null;
+        const n = powerFlowNumber(values[id]);
+        if (n === null) return '--';
+        const u = String(units[id] || '').trim();
+        const kwh = /^wh$/i.test(u) ? n / 1000 : n;
+        return formatLocalizedNumber(kwh, 1) + ' kWh';
+      };
+      const cornerW = Math.max(96, r(ox - R - edgeX - 8));
+      const cornerTop = r(top + 10);
+      const dailyValPx = fontChoiceMap[Number(tile?.sensor_value_font)] || 24;
+      const dailyStep = Math.round(dailyValPx * 2.2 + 34);
+      const drawDailyBlock = (x, y, align, color, titleText, valText) => {
+        html += '<div style="position:absolute;left:' + r(x) + 'px;top:' + r(y) + 'px;width:' + cornerW +
+          'px;text-align:' + align + ';line-height:1.18">' +
+          '<div style="font-size:15px;color:' + color + ';opacity:0.9">' + escapeHtml(titleText) + '</div>' +
+          '<div style="font-size:' + dailyValPx + 'px;font-weight:600;color:' + text + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
+          escapeHtml(valText) + '</div></div>';
+      };
+      let ly = cornerTop;
+      if (entity.dailyPv) { drawDailyBlock(edgeX, ly, 'left', POWER_FLOW_COLORS.pv, labels.pv, fmtKwh(entity.dailyPv)); ly += dailyStep; }
+      if (entity.dailyExport) { drawDailyBlock(edgeX, ly, 'left', POWER_FLOW_COLORS.gridReturn, labels.shortExport || 'Export', fmtKwh(entity.dailyExport)); }
+      let ry = cornerTop;
+      if (entity.dailyImport) { drawDailyBlock(width - edgeX - cornerW, ry, 'right', POWER_FLOW_COLORS.grid, labels.shortImport || 'Import', fmtKwh(entity.dailyImport)); ry += dailyStep; }
+      if (entity.dailyHome) { drawDailyBlock(width - edgeX - cornerW, ry, 'right', muted, labels.shortHome || labels.home, fmtKwh(entity.dailyHome)); }
       el.insertAdjacentHTML('afterbegin', '<div class="power-flow-preview" style="position:absolute;left:0;top:0;width:' +
         width.toFixed(2) + 'px;height:' + height.toFixed(2) + 'px;transform:scale(' + scale + ');transform-origin:0 0;' +
         'pointer-events:none"><svg width="' + width.toFixed(2) + '" height="' + height.toFixed(2) +

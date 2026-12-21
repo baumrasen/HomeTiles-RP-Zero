@@ -1654,7 +1654,7 @@ static void unpackTileV7(const PackedTileV7& in, Tile& out) {
   out.key_modifier = in.key_modifier;
   if (tileTypeStoresPopupModeDirectly(out.type)) {
     out.key_code = 0;
-    out.key_modifier = 0;
+    if (out.type != TILE_SENSOR) out.key_modifier = 0;
   } else if (out.type == TILE_SETTINGS || out.type == TILE_BACK) {
     out.key_code = 0;
     out.key_modifier = 0;

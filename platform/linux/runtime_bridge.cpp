@@ -59,6 +59,7 @@
 #include "src/types/climate/visuals.h"
 #include "src/types/cover/renderer.h"
 #include "src/types/energy/energy_data.h"
+#include "src/types/energy/renderer.h"
 #include "src/types/media/content_layout.h"
 #include "src/types/media/controls.h"
 #include "src/types/media/media_position.h"
@@ -67,6 +68,7 @@
 #include "src/types/media/state_label.h"
 #include "src/types/media/tile_extras.h"
 #include "src/types/power_flow/flow_updates.h"
+#include "src/types/power_flow/renderer.h"
 #include "src/types/sensor/look_view.h"
 #include "src/types/switch/renderer.h"
 #include "src/types/switch/state.h"
@@ -90,6 +92,8 @@
 #include "src/ui/ui_manager.h"
 #include "src/video/local_camera/local_camera.h"
 
+LV_FONT_DECLARE(ui_font_20);
+
 namespace {
 std::function<void(uint16_t)> g_folder_switch_cb;
 std::function<void()> g_settings_access_cb;
@@ -100,6 +104,7 @@ uint32_t g_last_media_cmd_ms = 0;
 std::vector<SensorTileWidgets> g_linux_tab0_sensors(TILES_PER_GRID);
 std::vector<WeatherTileWidgets> g_linux_tab0_weather(TILES_PER_GRID);
 std::vector<lv_obj_t*> g_linux_weather_pack_imgs(TILES_PER_GRID, nullptr);
+std::vector<lv_obj_t*> g_linux_weather_summary_labels(TILES_PER_GRID, nullptr);
 std::vector<SwitchTileWidgets> g_linux_tab0_switches(TILES_PER_GRID);
 std::vector<SwitchState> g_linux_tab0_switch_states(TILES_PER_GRID);
 std::vector<ClimateTileWidgets> g_linux_tab0_climate(TILES_PER_GRID);
@@ -180,7 +185,17 @@ void applySensorToSlot(uint8_t index, const Tile& tile, const std::string& paylo
   SensorTileWidgets& w = g_linux_tab0_sensors[index];
   if (!w.value_label && !w.gauge && !w.chart && !w.look) return;
 
-  const std::string formatted = formatSensorValue(payload, tile.sensor_decimals);
+  double num = 0.0;
+  const bool has_num = parseDoubleStrict(payload, num);
+  std::string effective_payload = payload;
+  if (has_num && sensorInvertSign(tile)) {
+    num = (num == 0.0) ? 0.0 : -num;
+    char nbuf[48];
+    std::snprintf(nbuf, sizeof(nbuf), "%.6g", num);
+    effective_payload = nbuf;
+  }
+
+  const std::string formatted = formatSensorValue(effective_payload, tile.sensor_decimals);
   String unit;
   if (formatted != "--") {
     unit = tile.sensor_unit;
@@ -192,8 +207,6 @@ void applySensorToSlot(uint8_t index, const Tile& tile, const std::string& paylo
   if (w.value_label) {
     value_unit::show(w.value_label, w.unit_label, String(formatted.c_str()), unit);
   }
-  double num = 0.0;
-  const bool has_num = parseDoubleStrict(payload, num);
   if (has_num) {
     if (w.gauge && w.gauge_max > w.gauge_min) {
       const double ratio = (num - w.gauge_min) / (w.gauge_max - w.gauge_min);
@@ -210,7 +223,7 @@ void applySensorToSlot(uint8_t index, const Tile& tile, const std::string& paylo
   if (w.icon_label) {
     if (tile.icon_colors.length()) {
       tile_icon_color_rules::apply(w.icon_label, tile.icon_colors.c_str(),
-                                   formatted != "--", payload.c_str(), nullptr,
+                                   formatted != "--", effective_payload.c_str(), nullptr,
                                    lv_color_hex(ui_theme::text()));
     }
     if (lv_obj_t* card = tile_surface::card_of(w.icon_label)) {
@@ -225,7 +238,7 @@ void applySensorToSlot(uint8_t index, const Tile& tile, const std::string& paylo
       lv_opa_t text_opa = LV_OPA_COVER;
       if (tile.icon_colors.length()) {
         const uint32_t rgb = tile_icon_colors::state_icon_color(
-            tile.icon_colors.c_str(), formatted != "--", payload.c_str(), nullptr,
+            tile.icon_colors.c_str(), formatted != "--", effective_payload.c_str(), nullptr,
             ui_theme::text());
         const uint8_t r = static_cast<uint8_t>((rgb >> 16) & 0xFFu);
         const uint8_t g = static_cast<uint8_t>((rgb >> 8) & 0xFFu);
@@ -263,6 +276,11 @@ void applyHistoryToSlot(uint8_t index, const std::vector<float>& raw_values) {
   }
 
   std::vector<float> values = raw_values;
+  if (g_active_grid && sensorInvertSign(g_active_grid->tiles[index])) {
+    for (float& v : values) {
+      if (std::isfinite(v)) v = (v == 0.0f) ? 0.0f : -v;
+    }
+  }
   size_t first_valid = values.size();
   for (size_t j = 0; j < values.size(); ++j) {
     if (std::isfinite(values[j])) {
@@ -455,7 +473,13 @@ void applyWeatherToSlot(uint8_t index, const Tile& tile, const std::string& payl
     lv_obj_clear_flag(w.temp_label, LV_OBJ_FLAG_HIDDEN);
   }
 
-  const String cond_disp = weatherConditionDisplay(cond);
+  String cond_disp = weatherConditionDisplay(cond);
+  if (!w.forecast[0].day_label) {
+    const std::string summary = hometiles_linux::weatherDetailEnrichedSummary(tile.sensor_entity);
+    if (!summary.empty()) {
+      cond_disp = String(summary.c_str());
+    }
+  }
   if (w.condition_label && cond_disp.length()) {
     lv_label_set_text(w.condition_label, cond_disp.c_str());
     lv_obj_clear_flag(w.condition_label, LV_OBJ_FLAG_HIDDEN);
@@ -466,6 +490,9 @@ void applyWeatherToSlot(uint8_t index, const Tile& tile, const std::string& payl
   }
   if (w.location_label) {
     lv_obj_clear_flag(w.location_label, LV_OBJ_FLAG_HIDDEN);
+  }
+  if (g_linux_weather_summary_labels[index]) {
+    lv_obj_add_flag(g_linux_weather_summary_labels[index], LV_OBJ_FLAG_HIDDEN);
   }
 
   JsonArrayConst fc = doc["forecast"].as<JsonArrayConst>();
@@ -591,6 +618,7 @@ void resetTileWidgetSlots(const TileGridConfig* active_grid) {
   g_linux_tab0_sensors.assign(TILES_PER_GRID, SensorTileWidgets{});
   g_linux_tab0_weather.assign(TILES_PER_GRID, WeatherTileWidgets{});
   g_linux_weather_pack_imgs.assign(TILES_PER_GRID, nullptr);
+  g_linux_weather_summary_labels.assign(TILES_PER_GRID, nullptr);
   g_linux_tab0_switches.assign(TILES_PER_GRID, SwitchTileWidgets{});
   g_linux_tab0_switch_states.assign(TILES_PER_GRID, SwitchState{});
   g_linux_tab0_climate.assign(TILES_PER_GRID, ClimateTileWidgets{});
@@ -689,6 +717,20 @@ void applyWeatherStateUpdate(const std::string& entity_id, const std::string& pa
   }
 }
 
+void refreshSimpleWeatherEnrichment() {
+  if (!g_active_grid) return;
+  for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
+    const Tile& tile = g_active_grid->tiles[i];
+    if (tile.type == TILE_WEATHER && !hometiles_linux::hasWeatherDetailSlot(i) &&
+        tile.sensor_entity.length()) {
+      auto it = g_weather_payload_cache.find(std::string(tile.sensor_entity.c_str()));
+      if (it != g_weather_payload_cache.end()) {
+        applyWeatherToSlot(i, tile, it->second);
+      }
+    }
+  }
+}
+
 void applyHistoryResponse(const std::string& payload) {
   if (payload.empty()) return;
   JsonDocument doc;
@@ -730,6 +772,7 @@ void applyHistoryResponse(const std::string& payload) {
 
   dual_graph_tile::on_history(ent, values);
   energy_chart_tile::on_history(ent, values);
+  power_flow_on_history(ent, values);
 
   if (!g_active_grid) return;
   for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
@@ -753,6 +796,15 @@ void refreshActiveTilesFromCache() {
         auto hit = g_history_cache.find(std::string(tile.sensor_entity.c_str()));
         if (hit != g_history_cache.end()) {
           applyHistoryToSlot(i, hit->second);
+        }
+      } else if (tile.type == TILE_ENERGY) {
+        EnergyEntryData entry;
+        if (energy_find_entry(tile.sensor_entity, "day", entry)) {
+          char vbuf[32];
+          std::snprintf(vbuf, sizeof(vbuf), entry.is_cost ? "%.2f" : "%.3f",
+                        static_cast<double>(entry.total));
+          applySensorToSlot(i, tile, std::string(vbuf));
+          energy_tile_bars_update(entry);
         }
       }
     } else if (tile.type == TILE_WEATHER && tile.sensor_entity.length()) {
@@ -808,6 +860,13 @@ void collectGraphEntities(const TileGridConfig& grid, std::vector<std::string>& 
           pushUniqueEntity(out, std::string(ent.c_str()));
         }
       }
+    } else if (tile.type == TILE_POWER_FLOW && powerFlowOption(tile, kFlowExtendedBit)) {
+      for (size_t k = 7; k <= 10; ++k) {
+        const String ent = flowEntityAt(tile.flow_entities, k);
+        if (ent.length()) {
+          pushUniqueEntity(out, std::string(ent.c_str()));
+        }
+      }
     }
   }
 }
@@ -824,8 +883,14 @@ void collectGridEntities(const TileGridConfig& grid,
          tile.type == TILE_CLIMATE || tile.type == TILE_COVER) &&
         tile.sensor_entity.length()) {
       pushUniqueEntity(sensor_entities, std::string(tile.sensor_entity.c_str()));
+      if (tile.type == TILE_SENSOR && tile.flow_entities.length()) {
+        pushUniqueEntity(sensor_entities, std::string(tile.flow_entities.c_str()));
+      }
     } else if (tile.type == TILE_MEDIA && tile.sensor_entity.length()) {
       pushUniqueEntity(sensor_entities, std::string(tile.sensor_entity.c_str()));
+      if (tile.type == TILE_SENSOR && tile.flow_entities.length()) {
+        pushUniqueEntity(sensor_entities, std::string(tile.flow_entities.c_str()));
+      }
       if (media_entities) {
         pushUniqueEntity(*media_entities, std::string(tile.sensor_entity.c_str()));
       }
@@ -846,6 +911,9 @@ void collectGridEntities(const TileGridConfig& grid,
                (tile.flow_entities.length() || tile.sensor_entity.length())) {
       if ((tile.type == TILE_BUFFER_TANK || tile.type == TILE_DUAL_GRAPH) && tile.sensor_entity.length()) {
         pushUniqueEntity(sensor_entities, std::string(tile.sensor_entity.c_str()));
+      if (tile.type == TILE_SENSOR && tile.flow_entities.length()) {
+        pushUniqueEntity(sensor_entities, std::string(tile.flow_entities.c_str()));
+      }
       }
       const std::string raw(tile.flow_entities.c_str());
       size_t start = 0;
@@ -1903,7 +1971,7 @@ void mqttPublishBinaryHistoryRequest(const char* entity_id,
   if (!entity_id || !*entity_id || !g_bridge_publish_cb) return;
   char body[256];
   std::snprintf(body, sizeof(body),
-                "{\"entity_id\":\"%s\",\"hours\":%u,\"mode\":\"binary\",\"max_transitions\":%u}",
+                "{\"version\":1,\"kind\":\"binary\",\"entity_id\":\"%s\",\"hours\":%u,\"max_transitions\":%u}",
                 entity_id, static_cast<unsigned>(hours), static_cast<unsigned>(max_transitions));
   g_bridge_publish_cb(linuxConfigTopicPrefix() + "/history/request", body);
 }
@@ -1914,7 +1982,7 @@ void mqttPublishStateHistoryRequest(const char* entity_id,
   if (!entity_id || !*entity_id || !g_bridge_publish_cb) return;
   char body[256];
   std::snprintf(body, sizeof(body),
-                "{\"entity_id\":\"%s\",\"hours\":%u,\"mode\":\"state\",\"max_transitions\":%u}",
+                "{\"version\":1,\"kind\":\"state\",\"entity_id\":\"%s\",\"hours\":%u,\"max_transitions\":%u}",
                 entity_id, static_cast<unsigned>(hours), static_cast<unsigned>(max_transitions));
   g_bridge_publish_cb(linuxConfigTopicPrefix() + "/history/request", body);
 }
@@ -2831,15 +2899,185 @@ uint32_t camera_stream_first_frame_ms() { return g_cam_stream.first_frame_ms.loa
 bool camera_stream_take_transport_failure() { return g_cam_stream.transport_failed.exchange(false); }
 bool camera_stream_debug_pause(uint32_t) { return false; }
 
-bool energy_request_period(const char*, bool) { return false; }
-bool energy_period_fresh(const char*) { return false; }
-bool energy_request_waiting() { return false; }
-bool energy_find_entry(const String&, const char*, EnergyEntryData&) {
+namespace {
+
+struct LinuxEnergyPeriodState {
+  std::vector<EnergyEntryData> entries;
+  uint32_t last_attempt_ms = 0;
+  uint32_t last_response_ms = 0;
+  bool awaiting = false;
+};
+
+LinuxEnergyPeriodState g_energy_day;
+LinuxEnergyPeriodState g_energy_week;
+LinuxEnergyPeriodState g_energy_month;
+LinuxEnergyPeriodState g_energy_year;
+
+const char* linuxNormalizeEnergyPeriod(const char* period) {
+  if (!period || !*period) return "day";
+  if (std::strcmp(period, "week") == 0) return "week";
+  if (std::strcmp(period, "month") == 0) return "month";
+  if (std::strcmp(period, "year") == 0) return "year";
+  return "day";
+}
+
+LinuxEnergyPeriodState& linuxEnergyState(const char* period) {
+  const char* p = linuxNormalizeEnergyPeriod(period);
+  if (std::strcmp(p, "week") == 0) return g_energy_week;
+  if (std::strcmp(p, "month") == 0) return g_energy_month;
+  if (std::strcmp(p, "year") == 0) return g_energy_year;
+  return g_energy_day;
+}
+
+}  // namespace
+
+bool energy_request_period(const char* period, bool force) {
+  if (!g_bridge_publish_cb) return false;
+  const char* p = linuxNormalizeEnergyPeriod(period);
+  LinuxEnergyPeriodState& st = linuxEnergyState(p);
+  const uint32_t now = millis();
+  if (st.awaiting && (now - st.last_attempt_ms) < 15000U) return true;
+  if (!force && st.last_response_ms != 0 && (now - st.last_response_ms) < 60000U) return true;
+  if (!force && st.last_attempt_ms != 0 && (now - st.last_attempt_ms) < 10000U) return true;
+  st.last_attempt_ms = now;
+  st.awaiting = true;
+  std::string body = std::string("{\"period\":\"") + p + "\"}";
+  g_bridge_publish_cb(linuxConfigTopicPrefix() + "/energy/request", body);
+  return true;
+}
+
+bool energy_period_fresh(const char* period) {
+  const LinuxEnergyPeriodState& st = linuxEnergyState(period);
+  return st.last_response_ms != 0 && (millis() - st.last_response_ms) < 60000U;
+}
+
+bool energy_request_waiting() {
+  const uint32_t now = millis();
+  auto active = [now](const LinuxEnergyPeriodState& st) {
+    return st.awaiting && (now - st.last_attempt_ms) < 15000U;
+  };
+  return active(g_energy_day) || active(g_energy_week) ||
+         active(g_energy_month) || active(g_energy_year);
+}
+
+bool energy_find_entry(const String& id, const char* period, EnergyEntryData& out) {
+  if (!id.length()) return false;
+  const LinuxEnergyPeriodState& st = linuxEnergyState(period);
+  for (const auto& e : st.entries) {
+    if (e.id.equalsIgnoreCase(id)) {
+      out = e;
+      return true;
+    }
+  }
   return false;
 }
+
 String energy_source_icon(const String& id) {
-  return haBridgeConfig.findEntityIcon(id);
+  String icon = haBridgeConfig.findEntityIcon(id);
+  if (icon.length()) return icon;
+  const LinuxEnergyPeriodState* states[] = {&g_energy_day, &g_energy_week, &g_energy_month, &g_energy_year};
+  for (const auto* st : states) {
+    for (const auto& e : st->entries) {
+      if (e.id.equalsIgnoreCase(id)) {
+        return String(energySourceIcon(e.category, e.id, e.unit));
+      }
+    }
+  }
+  return String();
 }
+
+namespace hometiles_linux {
+
+void applyEnergyResponse(const std::string& payload) {
+  if (payload.empty()) return;
+  JsonDocument doc;
+  if (deserializeJson(doc, payload) != DeserializationError::Ok) return;
+  const char* p = linuxNormalizeEnergyPeriod(doc["period"] | "day");
+  LinuxEnergyPeriodState& st = linuxEnergyState(p);
+  st.awaiting = false;
+  st.last_response_ms = millis();
+
+  JsonArrayConst entries = doc["entries"].as<JsonArrayConst>();
+  if (entries.isNull()) return;
+
+  String start = doc["start"] | "";
+  std::vector<EnergyEntryData> parsed;
+  parsed.reserve(entries.size());
+
+  for (JsonObjectConst obj : entries) {
+    const char* id_c = obj["id"] | "";
+    if (!id_c || !*id_c) continue;
+    EnergyEntryData e;
+    e.id = id_c;
+    e.period = p;
+    e.start = start;
+    e.category = obj["category"] | "";
+    e.name = obj["name"] | "";
+    e.unit = obj["unit"] | "";
+    e.is_cost = obj["is_cost"] | false;
+    e.is_total = obj["is_total"] | false;
+    const int raw_sign = obj["sign"] | 1;
+    e.sign = raw_sign < 0 ? -1 : 1;
+    if (!e.name.length()) e.name = haBridgeConfig.findSensorName(e.id);
+    if (!e.unit.length()) e.unit = haBridgeConfig.findSensorUnit(e.id);
+
+    auto applySign = [](float v, int8_t s) { return (s < 0 && v > 0.0f) ? -v : v; };
+    e.total = obj["total"].isNull() ? 0.0f : applySign(obj["total"].as<float>(), e.sign);
+    if (!obj["cost"].isNull()) {
+      e.cost = obj["cost"].as<float>();
+      e.has_cost = true;
+    }
+    JsonArrayConst vals = obj["values"].as<JsonArrayConst>();
+    if (!vals.isNull()) {
+      for (JsonVariantConst v : vals) {
+        if (e.value_count >= ENERGY_VALUES_MAX) break;
+        const uint8_t idx = e.value_count++;
+        if (v.isNull()) {
+          e.value_valid[idx] = false;
+          e.values[idx] = 0.0f;
+        } else {
+          const float f = applySign(v.as<float>(), e.sign);
+          e.value_valid[idx] = std::isfinite(f);
+          e.values[idx] = e.value_valid[idx] ? f : 0.0f;
+        }
+      }
+    }
+
+    if (std::strcmp(p, "day") == 0) {
+      char vbuf[32];
+      std::snprintf(vbuf, sizeof(vbuf), e.is_cost ? "%.2f" : "%.3f", static_cast<double>(e.total));
+      haBridgeConfig.updateSensorValue(e.id, String(vbuf));
+      if (g_active_grid) {
+        for (uint8_t i = 0; i < TILES_PER_GRID; ++i) {
+          const Tile& tile = g_active_grid->tiles[i];
+          if (tile.type == TILE_ENERGY && tile.sensor_entity.equalsIgnoreCase(e.id)) {
+            applySensorToSlot(i, tile, std::string(vbuf));
+          }
+        }
+      }
+      energy_tile_bars_update(e);
+    }
+    parsed.push_back(std::move(e));
+  }
+
+  st.entries = std::move(parsed);
+  queue_energy_popup_refresh(p);
+}
+
+void serviceLinuxEnergyPeriodic() {
+  if (!g_bridge_publish_cb) return;
+  if (!haBridgeConfig.hasEnergyEntries() && !energy_tiles_alive()) return;
+  const uint32_t now = millis();
+  if (g_energy_day.last_response_ms == 0) {
+    if (g_energy_day.last_attempt_ms == 0 || (now - g_energy_day.last_attempt_ms) >= 15000U) {
+      energy_request_period("day", true);
+    }
+  } else if ((now - g_energy_day.last_response_ms) >= 300000U) {
+    energy_request_period("day", false);
+  }
+}
+
+}  // namespace hometiles_linux
 
 namespace local_camera {
 bool supported() { return false; }
@@ -2847,13 +3085,6 @@ bool enabled() { return false; }
 bool bridgeCapability() { return false; }
 bool bridgeStreamCapability() { return false; }
 }  // namespace local_camera
-
-namespace speaker {
-bool supported() { return false; }
-bool ready() { return false; }
-bool bridgeCapability() { return false; }
-bool micCapability() { return false; }
-}  // namespace speaker
 
 // ============================================================================
 // Minimal tile_icon_source implementation

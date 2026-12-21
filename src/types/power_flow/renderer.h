@@ -1,6 +1,7 @@
 #pragma once
 
 #include <lvgl.h>
+#include <vector>
 #include "src/tiles/config/tile_config.h"
 #include "src/tiles/runtime/tile_renderer.h"
 #include "src/types/power_flow/flow_updates.h"
@@ -11,6 +12,11 @@ lv_obj_t* render_power_flow_tile(lv_obj_t* parent,
                                   const Tile& tile,
                                   uint8_t index,
                                   GridType grid_type);
+
+// Feeds 24h sensor history (5-minute buckets) so Extended Power Flow tiles can
+// compute today's kWh delta for cumulative meters and yesterday's total for
+// daily resetting meters.
+void power_flow_on_history(const char* entity_id, const std::vector<float>& values);
 
 // A page, folder grid or the tiles' tab was just shown (tab_tiles_unified,
 // ui_manager): a flow on it moves with the next frame, and its first frames

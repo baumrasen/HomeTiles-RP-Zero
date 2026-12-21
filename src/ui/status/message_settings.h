@@ -22,6 +22,7 @@ constexpr int16_t kDefaultCardSeconds = 10;
 constexpr int16_t kMaxCardSeconds = 3600;
 constexpr int16_t kCardUntilTap = 0;
 constexpr int16_t kCardOff = -1;
+constexpr int16_t kCardHeaderBar = -2;
 constexpr int16_t kNoQuietTime = -1;
 constexpr int16_t kMinutesPerDay = 24 * 60;
 

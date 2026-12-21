@@ -30,6 +30,15 @@ void apply_switch_fields_from_request(WebServer& server, Tile& tile) {
         font >= 1 && font <= SENSOR_VALUE_FONT_MAX ? static_cast<uint8_t>(font) : 0;
   }
   tile.sensor_display_mode = 0;
+  if (server.hasArg("switch_popup_only")) {
+    String po = server.arg("switch_popup_only");
+    po.trim();
+    if (po == "1" || po.equalsIgnoreCase("true") || po.equalsIgnoreCase("on")) {
+      tile.sensor_display_mode = 1;
+    }
+  } else if (server.hasArg("sensor_display_mode")) {
+    tile.sensor_display_mode = (server.arg("sensor_display_mode").toInt() == 1) ? 1 : 0;
+  }
   tile.sensor_gauge_min = 0;
   tile.sensor_gauge_max = 100;
 }

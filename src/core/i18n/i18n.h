@@ -109,6 +109,7 @@ struct Strings {
   const char* notify_card_time;
   const char* notify_card_until_tap;
   const char* notify_card_off;
+  const char* notify_card_header_bar;
   const char* notify_current_title;
   const char* notify_test;
   // The test message's text on the panel.
@@ -216,6 +217,9 @@ struct Strings {
   const char* sensor_entity;
   const char* sensor_unit;
   const char* sensor_decimals;
+  const char* sensor_invert_sign;
+  const char* sensor_popup_switch;
+  const char* switch_popup_only;
   const char* sensor_value_size;
   const char* sensor_value_size_default;
   const char* sensor_display_mode;
@@ -1204,7 +1208,7 @@ struct LocaleProfile {
   // unavailable, unknown.
   const char* vacuum_states[8];
   // The Power flow tile (types/power_flow), PowerFlowLabel order.
-  const char* power_flow_labels[16];
+  const char* power_flow_labels[23];
   // The Buffer tank tile (types/buffer_tank), BufferTankLabel order.
   const char* buffer_tank_labels[6];
 
@@ -1294,9 +1298,16 @@ enum class PowerFlowLabel : uint8_t {
   NodeGrid,
   NodeHome,
   NodeBattery,
+  DailyPv,
+  DailyExport,
+  DailyImport,
+  DailyHome,
+  ShortExport,
+  ShortImport,
+  ShortHome,
   Count,
 };
-static_assert(static_cast<int>(PowerFlowLabel::Count) == 16, "LocaleProfile::power_flow_labels size");
+static_assert(static_cast<int>(PowerFlowLabel::Count) == 23, "LocaleProfile::power_flow_labels size");
 // Index into LocaleProfile::buffer_tank_labels.
 enum class BufferTankLabel : uint8_t {
   Type,

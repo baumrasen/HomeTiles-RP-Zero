@@ -21,7 +21,11 @@ enum Role : uint8_t {
   kRoleHome = 4,
   kRoleGridExport = 5,
   kRolePvSecondary = 6,
-  kRoleCount = 7,
+  kRoleDailyPv = 7,
+  kRoleDailyExport = 8,
+  kRoleDailyImport = 9,
+  kRoleDailyHome = 10,
+  kRoleCount = 11,
 };
 
 // The six lines between the nodes, in drawing order.

@@ -188,6 +188,12 @@ struct SensorPopupContext {
   lv_obj_t* title_label = nullptr;
   lv_obj_t* icon_label = nullptr;
   lv_obj_t* close_button = nullptr;
+  lv_obj_t* switch_btn = nullptr;
+  lv_obj_t* switch_toggle = nullptr;
+  lv_obj_t* switch_label = nullptr;
+  String switch_entity;
+  bool switch_known = false;
+  bool switch_on = false;
   lv_obj_t* value_label = nullptr;
   lv_obj_t* value_unit_label = nullptr;  // the holder's unit (value_unit.h)
   lv_obj_t* value_box = nullptr;
@@ -649,8 +655,92 @@ static bool extract_numeric(JsonVariant v, float& out) {
   return false;
 }
 
+static bool parse_switch_on_off(const String& raw, bool& out_on) {
+  String s = raw;
+  s.trim();
+  s.toLowerCase();
+  if (s == "on" || s == "true" || s == "1") {
+    out_on = true;
+    return true;
+  }
+  if (s == "off" || s == "false" || s == "0") {
+    out_on = false;
+    return true;
+  }
+  if (s.startsWith("{")) {
+    if (s.indexOf("\"on\"") >= 0) {
+      out_on = true;
+      return true;
+    }
+    if (s.indexOf("\"off\"") >= 0) {
+      out_on = false;
+      return true;
+    }
+  }
+  return false;
+}
+
+static void update_popup_switch_ui(SensorPopupContext* ctx) {
+  if (!ctx || !ctx->switch_btn || !ctx->switch_label) return;
+  if (!ctx->switch_entity.length()) {
+    lv_obj_add_flag(ctx->switch_btn, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  const auto& tr = i18n::strings(configManager.getConfig().language);
+  const bool light = ui_theme::light();
+  if (!ctx->switch_known) {
+    if (ctx->switch_toggle) {
+      lv_obj_clear_state(ctx->switch_toggle, LV_STATE_CHECKED);
+      lv_obj_set_style_bg_color(ctx->switch_toggle, lv_color_hex(light ? 0xCBD5E1 : 0x52525B), LV_PART_MAIN);
+    }
+    lv_label_set_text(ctx->switch_label, "--");
+    lv_obj_set_style_bg_color(ctx->switch_btn, lv_color_hex(light ? 0xF1F5F9 : 0x27272A), 0);
+    lv_obj_set_style_border_color(ctx->switch_btn, lv_color_hex(light ? 0xCBD5E1 : 0x52525B), 0);
+    lv_obj_set_style_text_color(ctx->switch_label, lv_color_hex(ui_theme::text_secondary()), 0);
+  } else if (ctx->switch_on) {
+    if (ctx->switch_toggle) {
+      lv_obj_add_state(ctx->switch_toggle, LV_STATE_CHECKED);
+      lv_obj_set_style_bg_color(ctx->switch_toggle, lv_color_hex(0x22C55E), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    }
+    lv_label_set_text(ctx->switch_label, tr.light_on);
+    lv_obj_set_style_bg_color(ctx->switch_btn, lv_color_hex(light ? 0xDCFCE7 : 0x143322), 0);
+    lv_obj_set_style_border_color(ctx->switch_btn, lv_color_hex(0x22C55E), 0);
+    lv_obj_set_style_text_color(ctx->switch_label, lv_color_hex(light ? 0x15803D : 0x4ADE80), 0);
+  } else {
+    if (ctx->switch_toggle) {
+      lv_obj_clear_state(ctx->switch_toggle, LV_STATE_CHECKED);
+      lv_obj_set_style_bg_color(ctx->switch_toggle, lv_color_hex(light ? 0x94A3B8 : 0x52525B), LV_PART_MAIN);
+    }
+    lv_label_set_text(ctx->switch_label, tr.light_off);
+    lv_obj_set_style_bg_color(ctx->switch_btn, lv_color_hex(light ? 0xF1F5F9 : 0x27272A), 0);
+    lv_obj_set_style_border_color(ctx->switch_btn, lv_color_hex(light ? 0x94A3B8 : 0x71717A), 0);
+    lv_obj_set_style_text_color(ctx->switch_label, lv_color_hex(light ? 0x334155 : 0xE4E4E7), 0);
+  }
+  lv_obj_clear_flag(ctx->switch_btn, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_popup_switch_click(lv_event_t* event) {
+  if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
+  auto* ctx = static_cast<SensorPopupContext*>(lv_event_get_user_data(event));
+  if (!ctx || !ctx->switch_entity.length()) return;
+  mqttPublishSwitchCommand(ctx->switch_entity.c_str(), "toggle");
+  if (ctx->switch_known) {
+    ctx->switch_on = !ctx->switch_on;
+  }
+  update_popup_switch_ui(ctx);
+}
+
 static void apply_sensor_header(SensorPopupContext* ctx, const SensorPopupInit& init) {
   if (!ctx) return;
+  ctx->switch_entity = init.switch_entity;
+  ctx->switch_entity.trim();
+  ctx->switch_known = false;
+  ctx->switch_on = false;
+  if (ctx->switch_entity.length()) {
+    const String initial = haBridgeConfig.findSensorInitialValue(ctx->switch_entity);
+    ctx->switch_known = parse_switch_on_off(initial, ctx->switch_on);
+  }
+  update_popup_switch_ui(ctx);
   if (ctx->card) {
     uint32_t color = init.bg_color ? init.bg_color : ui_theme::popup_card();
     lv_obj_set_style_bg_color(ctx->card, lv_color_hex(color), 0);
@@ -3837,6 +3927,41 @@ static void build_popup_shell(SensorPopupContext* ctx, const SensorPopupInit& in
   lv_label_set_text(ctx->value_label, "");
   lv_obj_add_flag(ctx->value_label, LV_OBJ_FLAG_HIDDEN);
 
+  // Optional linked switch toggle control in the popup header (left of Close):
+  // real LVGL toggle switch + high-contrast On/Off status text in a rounded pill.
+  const int sw_h = popup_layout::kNavHeight;
+  ctx->switch_btn = lv_button_create(parts.card);
+  lv_obj_set_size(ctx->switch_btn, LV_SIZE_CONTENT, sw_h);
+  lv_obj_set_style_min_width(ctx->switch_btn, popup_layout::scale(148), 0);
+  lv_obj_set_style_radius(ctx->switch_btn, sw_h / 2, 0);
+  lv_obj_set_style_pad_hor(ctx->switch_btn, popup_layout::scale(16), 0);
+  lv_obj_set_style_pad_ver(ctx->switch_btn, 0, 0);
+  lv_obj_set_style_pad_column(ctx->switch_btn, popup_layout::scale(12), 0);
+  lv_obj_set_style_border_width(ctx->switch_btn, 2, 0);
+  lv_obj_set_style_border_opa(ctx->switch_btn, LV_OPA_COVER, 0);
+  lv_obj_set_style_shadow_opa(ctx->switch_btn, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_bg_opa(ctx->switch_btn, LV_OPA_COVER, 0);
+  lv_obj_set_layout(ctx->switch_btn, LV_LAYOUT_FLEX);
+  lv_obj_set_flex_flow(ctx->switch_btn, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(ctx->switch_btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_clear_flag(ctx->switch_btn, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_align(ctx->switch_btn, LV_ALIGN_TOP_RIGHT,
+               -(popup_layout::kCloseButtonSize + popup_layout::scale(14)),
+               popup_layout::kCloseButtonOffsetY + (popup_layout::kCloseButtonSize - sw_h) / 2);
+  lv_obj_add_event_cb(ctx->switch_btn, on_popup_switch_click, LV_EVENT_CLICKED, ctx);
+
+  ctx->switch_toggle = lv_switch_create(ctx->switch_btn);
+  lv_obj_set_size(ctx->switch_toggle, popup_layout::scale(54), popup_layout::scale(28));
+  lv_obj_set_style_bg_color(ctx->switch_toggle, lv_color_hex(0xFFFFFF), LV_PART_KNOB);
+  lv_obj_set_style_bg_opa(ctx->switch_toggle, LV_OPA_COVER, LV_PART_KNOB);
+  lv_obj_clear_flag(ctx->switch_toggle, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(ctx->switch_toggle, LV_OBJ_FLAG_EVENT_BUBBLE);
+
+  ctx->switch_label = lv_label_create(ctx->switch_btn);
+  set_label_style(ctx->switch_label, lv_color_hex(ui_theme::text()), popup_layout::font24());
+  lv_label_set_text(ctx->switch_label, "");
+  lv_obj_add_flag(ctx->switch_btn, LV_OBJ_FLAG_HIDDEN);
+
   lv_obj_add_event_cb(overlay, on_overlay_click, LV_EVENT_CLICKED, ctx);
   lv_obj_add_event_cb(overlay, on_overlay_delete, LV_EVENT_DELETE, ctx);
 }
@@ -4205,6 +4330,15 @@ void hide_sensor_popup() {
 
 void queue_sensor_popup_value(const char* entity_id, const char* value, const char* unit, uint8_t decimals) {
   if (!entity_id || !*entity_id || !value) return;
+  if (g_sensor_popup_ctx && g_sensor_popup_ctx->switch_entity.length() &&
+      g_sensor_popup_ctx->switch_entity.equalsIgnoreCase(entity_id)) {
+    bool is_on = false;
+    if (parse_switch_on_off(String(value), is_on)) {
+      g_sensor_popup_ctx->switch_known = true;
+      g_sensor_popup_ctx->switch_on = is_on;
+      update_popup_switch_ui(g_sensor_popup_ctx);
+    }
+  }
   g_pending_value.entity_id = entity_id;
   g_pending_value.value = value;
   g_pending_value.unit = unit ? unit : "";

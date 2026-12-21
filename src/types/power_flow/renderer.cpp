@@ -6,9 +6,13 @@
 // lvgl.h no longer exports lv_image_cache_drop() (tile_renderer.cpp).
 #include <misc/cache/instance/lv_image_cache.h>
 #include <math.h>
+#include <ctime>
 #include <new>
 #include <stdlib.h>
+#include <string>
 #include <string.h>
+#include <unordered_map>
+#include <vector>
 
 #include "src/core/config/config_manager.h"
 #include "src/core/i18n/i18n.h"
@@ -96,6 +100,8 @@ struct FlowTileState {
   bool extended = false;
   lv_obj_t* pv_secondary_label = nullptr;
   lv_obj_t* grid_export_label = nullptr;
+  lv_obj_t* daily_val[4] = {};
+  lv_obj_t* daily_prev[4] = {};
   float home_share_grid = 1.0f;
   float home_share_pv = 0.0f;
   float home_share_bat = 0.0f;
@@ -125,6 +131,111 @@ struct FlowTileState {
 
 FlowTileState* g_tiles[kMaxFlowTiles] = {};
 lv_display_t* g_motion_display = nullptr;
+std::unordered_map<std::string, std::vector<float>> g_daily_histories;
+
+struct DailySummary {
+  bool has_today = false;
+  float today_kwh = 0.0f;
+  bool has_yesterday = false;
+  float yesterday_kwh = 0.0f;
+};
+
+float kwh_scale_for_entity(const String& entity) {
+  String u = haBridgeConfig.findSensorUnit(entity);
+  u.trim();
+  u.toLowerCase();
+  if (u == "wh") return 0.001f;
+  if (u == "mwh") return 1000.0f;
+  return 1.0f;
+}
+
+DailySummary compute_daily_summary(const String& entity, bool has_live, float live_raw) {
+  DailySummary out;
+  if (!entity.length()) return out;
+  const float scale = kwh_scale_for_entity(entity);
+  auto it = g_daily_histories.find(std::string(entity.c_str()));
+  if (it != g_daily_histories.end() && it->second.size() >= 2) {
+    const std::vector<float>& vals = it->second;
+    const size_t n = vals.size();
+    const std::time_t now = std::time(nullptr);
+    std::tm now_tm{};
+    localtime_r(&now, &now_tm);
+    std::tm mid_tm = now_tm;
+    mid_tm.tm_hour = 0;
+    mid_tm.tm_min = 0;
+    mid_tm.tm_sec = 0;
+    const std::time_t mid_t = std::mktime(&mid_tm);
+    const double secs_since_mid = std::difftime(now, mid_t);
+    const int pts_today = static_cast<int>(secs_since_mid / 300.0);
+    int mid_idx = static_cast<int>(n) - 1 - pts_today;
+    if (mid_idx < 0) mid_idx = 0;
+    if (mid_idx >= static_cast<int>(n)) mid_idx = static_cast<int>(n) - 1;
+
+    // Scan a +/-20 min window around local midnight for a utility_meter reset drop.
+    const int win_start = std::max(1, mid_idx - 4);
+    const int win_end = std::min(static_cast<int>(n) - 1, mid_idx + 4);
+    bool found_reset = false;
+    float reset_before = 0.0f;
+    for (int i = win_start; i <= win_end; ++i) {
+      if (!std::isfinite(vals[i])) continue;
+      // Find nearest previous finite value within a few buckets.
+      int prev_i = i - 1;
+      while (prev_i >= 0 && prev_i >= i - 4 && !std::isfinite(vals[prev_i])) --prev_i;
+      if (prev_i >= 0 && std::isfinite(vals[prev_i])) {
+        if (vals[prev_i] > vals[i] + 0.05f && vals[i] < vals[prev_i] * 0.5f) {
+          found_reset = true;
+          reset_before = vals[prev_i];
+          break;
+        }
+      }
+    }
+
+    bool has_after = false;
+    float after_mid = 0.0f;
+    for (int i = mid_idx; i < static_cast<int>(n); ++i) {
+      if (std::isfinite(vals[i])) {
+        after_mid = vals[i];
+        has_after = true;
+        break;
+      }
+    }
+    bool has_last = has_live;
+    float last_val = live_raw;
+    if (!has_last) {
+      for (int i = static_cast<int>(n) - 1; i >= mid_idx; --i) {
+        if (std::isfinite(vals[i])) {
+          last_val = vals[i];
+          has_last = true;
+          break;
+        }
+      }
+    }
+
+    const bool is_daily_reset = found_reset || (has_after && after_mid < 0.15f && (!has_last || last_val < 500.0f));
+    if (is_daily_reset) {
+      if (has_last) {
+        out.has_today = true;
+        out.today_kwh = fmaxf(0.0f, last_val) * scale;
+      }
+      if (found_reset) {
+        out.has_yesterday = true;
+        out.yesterday_kwh = fmaxf(0.0f, reset_before) * scale;
+      }
+      return out;
+    }
+    // Cumulative lifetime meter: compute today's delta since local midnight.
+    if (has_last && has_after) {
+      out.has_today = true;
+      out.today_kwh = fmaxf(0.0f, last_val - after_mid) * scale;
+      return out;
+    }
+  }
+  if (has_live) {
+    out.has_today = true;
+    out.today_kwh = fmaxf(0.0f, live_raw) * scale;
+  }
+  return out;
+}
 
 // What the dots cost (one log line per kMotionLogMs while they move): the
 // frames that moved one, their dirty areas and render time, the steps' own
@@ -1127,6 +1238,25 @@ void refresh(FlowTileState& st) {
     if (st.node[kNodeBattery].value) {
       set_text(st.node[kNodeBattery].value, fmt_power(in.has_battery, in.battery, ""));
     }
+    // Update optional daily & yesterday kWh corner summaries.
+    static const uint8_t kDailyRoles[4] = {kRoleDailyPv, kRoleDailyExport, kRoleDailyImport, kRoleDailyHome};
+    const char* lang = configManager.getConfig().language;
+    for (int d = 0; d < 4; ++d) {
+      if (!st.daily_val[d]) continue;
+      float raw = 0.0f;
+      const bool has_live = cached_number(st.entities[kDailyRoles[d]], raw);
+      const DailySummary sum = compute_daily_summary(st.entities[kDailyRoles[d]], has_live, raw);
+      set_text(st.daily_val[d],
+               sum.has_today ? (i18n::format_number(lang, sum.today_kwh, 1) + " kWh") : String("--"));
+      if (st.daily_prev[d]) {
+        if (sum.has_yesterday) {
+          set_text(st.daily_prev[d], i18n::format_number(lang, sum.yesterday_kwh, 1) + " kWh");
+          lv_obj_remove_flag(st.daily_prev[d], LV_OBJ_FLAG_HIDDEN);
+        } else {
+          lv_obj_add_flag(st.daily_prev[d], LV_OBJ_FLAG_HIDDEN);
+        }
+      }
+    }
     float charge = 0.0f;
     const bool has_charge = cached_number(st.entities[kRoleBatteryCharge], charge);
     if (st.charge) {
@@ -1667,7 +1797,7 @@ lv_obj_t* render_power_flow_tile(lv_obj_t* parent, int col, int row, const Tile&
     const char* lang = configManager.getConfig().language;
     const lv_font_t* ext_font = tile.sensor_value_font
                                     ? tile_layout::value_font_for_choice(tile.sensor_value_font, value_font())
-                                    : &ui_font_16;
+                                    : &ui_font_20;
     const lv_font_t* cap_font = &ui_font_16;
     const int ring_d = round_px(2.0f * l.ring);
     const int ring_r = ring_d / 2;
@@ -1787,6 +1917,71 @@ lv_obj_t* render_power_flow_tile(lv_obj_t* parent, int col, int row, const Tile&
       lv_obj_set_pos(title, tile_layout::scale(20) - pad_left, tile_layout::scale(14) - pad_top);
     }
 
+    // Optional daily & yesterday kWh totals in top-left (PV, Export) and top-right (Import, Home).
+    // Font size follows the tile's configurable value font (sensor_value_font).
+    const lv_font_t* daily_val_font = tile_layout::value_font_for_choice(tile.sensor_value_font, &ui_font_24);
+    const lv_font_t* daily_prev_font =
+        (tile.sensor_value_font == 4) ? &ui_font_24
+        : (tile.sensor_value_font == 3 || tile.sensor_value_font == 5) ? &ui_font_20
+        : &ui_font_16;
+    const int corner_edge = tile_layout::scale(16);
+    const int corner_w = std::max(96, round_px(l.node[kNodePv].x - l.ring) - corner_edge - tile_layout::scale(8));
+    const int corner_top = powerFlowOption(tile, kFlowHeaderBit) ? tile_layout::scale(46) : tile_layout::scale(14);
+    const int block_step = lv_font_get_line_height(cap_font) + lv_font_get_line_height(daily_val_font) +
+                           lv_font_get_line_height(daily_prev_font) + tile_layout::scale(14);
+    auto make_daily_block = [&](int idx, uint8_t role, int x, int y, bool right_align, uint32_t title_rgb,
+                                const char* caption) {
+      lv_obj_t* box = lv_obj_create(card);
+      lv_obj_remove_style_all(box);
+      lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+      lv_obj_set_size(box, corner_w, block_step - tile_layout::scale(4));
+      lv_obj_set_pos(box, x - pad_left, y - pad_top);
+      lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+      lv_obj_set_flex_align(box, LV_FLEX_ALIGN_START,
+                            right_align ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START,
+                            right_align ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START);
+      lv_obj_set_style_pad_row(box, tile_layout::scale(2), 0);
+      make_value_tappable(*st, box, role, kNodeHome);
+
+      lv_obj_t* cap = lv_label_create(box);
+      set_label_style(cap, lv_color_hex(title_rgb), cap_font);
+      lv_label_set_text(cap, caption);
+
+      lv_obj_t* val = lv_label_create(box);
+      set_label_style(val, lv_color_hex(ui_theme::text()), daily_val_font);
+      lv_label_set_text(val, "--");
+      st->daily_val[idx] = val;
+
+      lv_obj_t* prev = lv_label_create(box);
+      set_label_style(prev, lv_color_hex(muted_col), daily_prev_font);
+      lv_obj_set_style_opa(prev, LV_OPA_70, 0);
+      lv_label_set_text(prev, "");
+      lv_obj_add_flag(prev, LV_OBJ_FLAG_HIDDEN);
+      st->daily_prev[idx] = prev;
+    };
+
+    int ly = corner_top;
+    if (st->entities[kRoleDailyPv].length()) {
+      make_daily_block(0, kRoleDailyPv, corner_edge, ly, false, kSolarColor,
+                       i18n::power_flow_label(lang, PowerFlowLabel::NodePv));
+      ly += block_step;
+    }
+    if (st->entities[kRoleDailyExport].length()) {
+      make_daily_block(1, kRoleDailyExport, corner_edge, ly, false, kGridReturnColor,
+                       i18n::power_flow_label(lang, PowerFlowLabel::ShortExport));
+    }
+    int ry = corner_top;
+    const int right_x = round_px(width) - corner_edge - corner_w;
+    if (st->entities[kRoleDailyImport].length()) {
+      make_daily_block(2, kRoleDailyImport, right_x, ry, true, kGridColor,
+                       i18n::power_flow_label(lang, PowerFlowLabel::ShortImport));
+      ry += block_step;
+    }
+    if (st->entities[kRoleDailyHome].length()) {
+      make_daily_block(3, kRoleDailyHome, right_x, ry, true, muted_col,
+                       i18n::power_flow_label(lang, PowerFlowLabel::ShortHome));
+    }
+
     register_state(st);
     refresh(*st);
     return card;
@@ -1898,6 +2093,12 @@ bool power_flow_entity_changed(const char* entity_id) {
   }
   if (used) g_any_dirty = true;
   return used;
+}
+
+void power_flow_on_history(const char* entity_id, const std::vector<float>& values) {
+  if (!entity_id || !*entity_id || values.empty()) return;
+  g_daily_histories[std::string(entity_id)] = values;
+  power_flow_entity_changed(entity_id);
 }
 
 void process_power_flow_updates() {

@@ -406,7 +406,7 @@ static constexpr size_t kFlowEntityLinesMax = 12;
 // The types that keep Tile::flow_entities. A Camera tile's record is its list
 // of entries (types/camera/camera_entries.h).
 static constexpr bool tileKeepsFlowEntities(int type) {
-  return type == TILE_POWER_FLOW || type == TILE_VACUUM || type == TILE_CAMERA ||
+  return type == TILE_SENSOR || type == TILE_POWER_FLOW || type == TILE_VACUUM || type == TILE_CAMERA ||
          type == TILE_BUFFER_TANK ||
          type == TILE_DUAL_GRAPH ||
          type == TILE_ENERGY_CHART;
@@ -419,6 +419,13 @@ static inline void normalizeFlowEntities(Tile& tile) {
   }
   if (tile.type == TILE_CAMERA) {
     tile.flow_entities = camera_entries::normalize(tile.flow_entities.c_str()).c_str();
+    return;
+  }
+  if (tile.type == TILE_SENSOR) {
+    // Optional linked switch entity for the sensor popup (first line only).
+    String line;
+    for (const char* c = tile.flow_entities.c_str(); *c && *c != '\n'; ++c) line += *c;
+    tile.flow_entities = normalizeWeatherSensorEntity(line);
     return;
   }
   if (tile.type == TILE_VACUUM) {
@@ -557,6 +564,18 @@ static constexpr uint8_t CLIMATE_TILE_MAX_GRID_CELLS =
 // in sensor_display_mode, which the Climate tile does not use otherwise.
 static inline bool climateTileShowsValue(const Tile& tile) {
   return tile.type == TILE_CLIMATE && tile.sensor_display_mode == 1;
+}
+
+// Sensor tiles reuse Tile::key_modifier (unused for TILE_SENSOR) to invert
+// the sign of numeric values and 24h history graphs (e.g. negative PV meters).
+static inline bool sensorInvertSign(const Tile& tile) {
+  return tile.type == TILE_SENSOR && tile.key_modifier == 1;
+}
+
+// Switch tiles reuse Tile::sensor_display_mode (unused for TILE_SWITCH) to
+// lock direct tile toggling so the entity can only be toggled inside its popup.
+static inline bool switchPopupOnly(const Tile& tile) {
+  return tile.type == TILE_SWITCH && tile.sensor_display_mode == 1;
 }
 
 static inline uint8_t climateTileGridColumns(const Tile& tile) {
