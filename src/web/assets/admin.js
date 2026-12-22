@@ -9086,6 +9086,7 @@ async function saveGestureEdge(select) {
     }
     bindLive(weatherPopupModeSelect, 'change', 'weatherPopupMode', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(weatherColoredIconsCheck, 'change', 'weatherColoredIcons', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(document.getElementById(prefix + '_weather_value_font'), 'change', 'weatherValueFont', () => { updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(sensorInvertSignCheck, 'change', 'sensorInvertSign', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(sensorPopupSwitchSelect, 'change', 'sensorPopupSwitch', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energySelect, 'change', 'energyEntity', () => {
@@ -10664,6 +10665,8 @@ async function saveGestureEdge(select) {
       // other layouts' places come with the layout file (tile_layouts.h).
       const layoutsRequest = fetch('/api/layouts', {cache: 'no-store'})
         .then(res => res.ok ? res.json() : null).catch(() => null);
+      const notificationsRequest = fetch('/api/notifications', {cache: 'no-store'})
+        .then(res => res.ok ? res.json() : null).catch(() => null);
       const tilesLists = await Promise.all(folders.map(async folder => {
         const response = await fetch(
           '/api/tiles?folder=' + encodeURIComponent(folder.id) + '&layout=classic');
@@ -10685,6 +10688,7 @@ async function saveGestureEdge(select) {
           Array.isArray(tilesLists[idx]) ? tilesLists[idx] : [];
       });
       const layoutData = await layoutsRequest;
+      const notificationsData = await notificationsRequest;
 
       const payload = {
         version: 3,
@@ -10692,6 +10696,8 @@ async function saveGestureEdge(select) {
         folders: folders,
         grids: grids,
         settings_tile: exportSettingsTileState(layoutData),
+        notifications: (notificationsData?.success && notificationsData.settings && typeof notificationsData.settings === 'object')
+          ? notificationsData.settings : undefined,
         // Every layout goes with the tiles (user 2026-10-21): the bar and
         // upright places with the pages, the screensaver clock and where
         // Settings is parked per layout. Another screen takes the layouts
@@ -11499,6 +11505,33 @@ async function saveGestureEdge(select) {
         throw new Error('Import layouts not restored');
       }
 
+      if (payload.notifications && typeof payload.notifications === 'object') {
+        const notifSettings = { ...payload.notifications };
+        if (Array.isArray(notifSettings.rules)) {
+          notifSettings.rules = notifSettings.rules.map(rule => {
+            if (!rule || typeof rule !== 'object') return rule;
+            const copy = { ...rule };
+            const openStr = String(copy.open || '');
+            if (openStr.startsWith('folder:')) {
+              const oldId = Number(openStr.slice(7));
+              if (sourceToTarget && sourceToTarget.has(oldId)) {
+                copy.open = 'folder:' + sourceToTarget.get(oldId);
+              }
+            }
+            return copy;
+          });
+        }
+        try {
+          await fetch('/api/notifications', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(notifSettings)
+          });
+        } catch (err) {
+          console.warn('Notification settings import skipped:', err);
+        }
+      }
+
       try { localStorage.removeItem('tileDrafts'); } catch (e) {}
       importProgress = null;
       setImportProgress(t('importComplete'), 'done', 'success');
@@ -11663,6 +11696,7 @@ async function saveGestureEdge(select) {
       fd.append('weather_temperature_sensor', tile.weather_temperature_sensor || '');
       fd.append('weather_humidity_sensor', tile.weather_humidity_sensor || '');
       fd.append('weather_colored_icons', Number(tile.sensor_display_mode) === 1 ? '0' : '1');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
@@ -19864,6 +19898,12 @@ function maybeFillTitleFromWeather(tab) {
     if (popupModeEl) popupModeEl.value = (data.popup_open_mode !== undefined) ? String(data.popup_open_mode) : '1';
     const colored = document.getElementById(prefix + '_weather_colored_icons');
     if (colored) colored.checked = data?.weather_colored_icons !== undefined ? !['0', 'false'].includes(String(data.weather_colored_icons)) : Number(data?.sensor_display_mode) !== 1;
+    const fontEl = document.getElementById(prefix + '_weather_value_font');
+    if (fontEl) {
+      fontEl.value = (data?.sensor_value_font !== undefined && data?.sensor_value_font !== null)
+        ? String(data.sensor_value_font) : '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
     maybeFillTitleFromWeather(tab);
   }
 
@@ -19877,6 +19917,7 @@ function maybeFillTitleFromWeather(tab) {
     formData.append('popup_open_mode', document.getElementById(prefix + '_weather_popup_open_mode')?.value || '1');
     const colored = document.getElementById(prefix + '_weather_colored_icons');
     if (colored) formData.append('weather_colored_icons', colored.checked ? '1' : '0');
+    formData.append('sensor_value_font', document.getElementById(prefix + '_weather_value_font')?.value || '0');
   }
 
   function resetWeatherFields(tab) {
@@ -19892,6 +19933,11 @@ function maybeFillTitleFromWeather(tab) {
     if (popupModeEl) popupModeEl.value = '1';
     const colored = document.getElementById(prefix + '_weather_colored_icons');
     if (colored) colored.checked = true;
+    const fontEl = document.getElementById(prefix + '_weather_value_font');
+    if (fontEl) {
+      fontEl.value = '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
   }
 
   // --- Tile preview -------------------------------------------------------
@@ -20161,7 +20207,10 @@ function maybeFillTitleFromWeather(tab) {
     const at = (left, top) => 'left:' + (left - 3).toFixed(2) + 'px;top:' + (top - 3).toFixed(2) + 'px;';
 
     // Condition | temperature.
-    const valueFont = font(L.value);
+    const weatherFontPxMap = { 1: 20, 2: 24, 5: 28, 3: 32, 4: 40 };
+    const chosenPx = weatherFontPxMap[Number(tile?.sensor_value_font)] || 0;
+    const valueSpec = chosenPx ? { px: chosenPx, line: Math.round(chosenPx * 1.25), base: Math.round(chosenPx * 0.22) } : L.value;
+    const valueFont = font(valueSpec);
     const hasTemp = !!state && state.temperature !== null;
     let tempText = hasTemp ? weatherPreviewTemp(state.temperature) + (state.unit ? ' ' + state.unit : '') : '--';
     if (state?.humidity) tempText += ' \u00B7 ' + state.humidity;

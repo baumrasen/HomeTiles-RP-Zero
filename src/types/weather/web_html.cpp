@@ -1,4 +1,6 @@
 #include "src/types/weather/web_html.h"
+#include "src/types/switch/web_html.h"
+#include "src/web/server/render/value_size_attrs.h"
 #include "src/web/server/web_admin_utils.h"
 #include "src/core/config/config_manager.h"
 #include "src/core/i18n/i18n.h"
@@ -53,6 +55,11 @@ void append_weather_fields_html(String& html, const String& tab_id) {
               </select>
 )html";
 #endif
+  const SwitchChoice sizes[] = {{"0", tr.sensor_value_size_default}, {"1", "20"}, {"2", "24"},
+                                {"5", "28"}, {"3", "32"}, {"4", "40"}};
+  String size_attrs;
+  append_value_size_attrs(size_attrs, tile_layout::content_font_20(), tr.sensor_value_size_default);
+  append_switch_choice(html, tab_id, "weather_value_font", tr.sensor_value_size, sizes, 6, size_attrs);
   html += R"html(            </div>
 )html";
 }

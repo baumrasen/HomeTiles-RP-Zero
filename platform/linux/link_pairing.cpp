@@ -561,6 +561,14 @@ void LinkPairingManager::cancel() {
   last_error_.clear();
 }
 
+void LinkPairingManager::clearKeyOnly() {
+  std::lock_guard<std::mutex> lock(mtx_);
+  clearKeyUnlocked();
+  attempt_active_ = false;
+  phase_ = LinkPairPhase::WaitingLink;
+  last_error_.clear();
+}
+
 void LinkPairingManager::clearPairing() {
   std::lock_guard<std::mutex> lock(mtx_);
   clearKeyUnlocked();

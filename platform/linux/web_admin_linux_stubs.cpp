@@ -156,7 +156,7 @@ namespace command_channel {
 bool shownAsPaired() { return g_hooks.pairing && g_hooks.pairing->hasKey(); }
 bool linkWindowOpen() { return g_hooks.pairing && g_hooks.pairing->isWindowOpen(); }
 bool replaceByLink() {
-  if (g_hooks.pairing) g_hooks.pairing->clearPairing();
+  if (g_hooks.pairing) g_hooks.pairing->clearKeyOnly();
   return true;
 }
 void acceptLinkSetup(const char* /*host*/, uint16_t /*port*/) {

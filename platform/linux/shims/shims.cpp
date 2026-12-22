@@ -5,11 +5,13 @@
 
 #include <chrono>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 
 LinuxSerial Serial;
 LinuxEspClass ESP;
@@ -20,6 +22,23 @@ std::string g_nvs_base_dir = "/tmp/hometiles/nvs";
 
 constexpr uint32_t kNvsMagic = 0x48544E56U;  // "HTNV"
 constexpr uint16_t kNvsVersion = 1;
+
+void fsyncFilePath(const std::string& path) {
+  const int fd = ::open(path.c_str(), O_RDONLY);
+  if (fd >= 0) {
+    (void)::fsync(fd);
+    ::close(fd);
+  }
+}
+
+void fsyncParentDir(const std::filesystem::path& p) {
+  if (!p.has_parent_path()) return;
+  const int dfd = ::open(p.parent_path().c_str(), O_RDONLY | O_DIRECTORY);
+  if (dfd >= 0) {
+    (void)::fsync(dfd);
+    ::close(dfd);
+  }
+}
 }  // namespace
 
 uint32_t millis() {
@@ -121,6 +140,12 @@ File::~File() {
 
 void File::close() {
   if (fp_) {
+    const int fd = ::fileno(fp_);
+    const int flags = (fd >= 0) ? ::fcntl(fd, F_GETFL) : -1;
+    if (flags >= 0 && ((flags & O_ACCMODE) == O_WRONLY || (flags & O_ACCMODE) == O_RDWR)) {
+      std::fflush(fp_);
+      (void)::fsync(fd);
+    }
     std::fclose(fp_);
     fp_ = nullptr;
   }
@@ -301,6 +326,9 @@ bool FS::rename(const char* from, const char* to) {
     std::filesystem::create_directories(p.parent_path(), ec);
   }
   std::filesystem::rename(resolvePath(from), dst, ec);
+  if (!ec) {
+    fsyncParentDir(p);
+  }
   return !ec;
 }
 
@@ -452,8 +480,10 @@ bool Preferences::flushToDisk() {
   out.close();
   if (!ok) return false;
 
+  fsyncFilePath(tmp_path);
   std::filesystem::rename(tmp_path, final_path, ec);
   if (ec) return false;
+  fsyncParentDir(final_path);
   dirty_ = false;
   return true;
 }

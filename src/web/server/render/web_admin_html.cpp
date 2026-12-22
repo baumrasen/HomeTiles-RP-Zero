@@ -2732,6 +2732,77 @@ autocomplete="new-password" value=")html";
   appendSettingsStateRow(html, paired ? "link-variant" : "link-variant-off", tr.settings_pairing,
                          paired ? tr.settings_states_encrypted : tr.settings_not_paired,
                          paired ? tr.settings_paired : "", paired ? "shield-check" : nullptr);
+#if defined(DEVICE_LINUX_RPZ)
+  html += R"html(
+<div class="settings-row" id="linuxPairRow" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;">
+<div id="linuxPairStatus" style="font-size:13px;opacity:0.85;"></div>
+<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+<span id="linuxPairCode" style="display:none;font-size:18px;font-weight:700;letter-spacing:2px;padding:4px 10px;border-radius:8px;background:rgba(43,127,255,0.18);"></span>
+<button type="button" class="btn btn-go" id="linuxPairStartBtn">)html";
+  html += tr.settings_pair;
+  html += R"html(</button>
+<button type="button" class="btn btn-go" id="linuxPairConfirmBtn" style="display:none;">)html";
+  html += tr.security_confirm;
+  html += R"html(</button>
+</div>
+</div>
+<script>
+(function(){
+  const startBtn=document.getElementById('linuxPairStartBtn');
+  const confirmBtn=document.getElementById('linuxPairConfirmBtn');
+  const codeEl=document.getElementById('linuxPairCode');
+  const statusEl=document.getElementById('linuxPairStatus');
+  if(!startBtn||!confirmBtn) return;
+  let timer=null;
+  const poll=async()=>{
+    try{
+      const r=await fetch('/api/pair/status',{cache:'no-store'});
+      if(!r.ok) return;
+      const d=await r.json();
+      if(d.number){
+        codeEl.textContent=d.number;
+        codeEl.style.display='inline-block';
+        confirmBtn.style.display='inline-block';
+      }else{
+        codeEl.style.display='none';
+        confirmBtn.style.display='none';
+      }
+      if(d.paired&&d.session_ready){
+        statusEl.textContent=')html";
+  html += tr.settings_paired;
+  html += R"html(';
+        if(timer){clearInterval(timer);timer=null;}
+      }else if(d.window_open||d.phase==='waiting_link'||d.phase==='asking'||d.phase==='compare'||d.phase==='confirmed'){
+        statusEl.textContent=d.phase==='compare'?')html";
+  html += tr.pairing_compare;
+  html += R"html(':')html";
+  html += tr.pairing_discoverable;
+  html += R"html(';
+      }else{
+        statusEl.textContent='';
+      }
+    }catch(_){}
+  };
+  startBtn.addEventListener('click',async()=>{
+    startBtn.disabled=true;
+    try{
+      await fetch('/api/pair/start',{method:'POST'});
+      await poll();
+      if(!timer) timer=setInterval(poll,1500);
+    }finally{startBtn.disabled=false;}
+  });
+  confirmBtn.addEventListener('click',async()=>{
+    confirmBtn.disabled=true;
+    try{
+      await fetch('/api/pair/confirm',{method:'POST'});
+      await poll();
+    }finally{confirmBtn.disabled=false;}
+  });
+  poll();
+})();
+</script>
+)html";
+#endif
   // The Web Admin password row folds out its fields (web_admin_security_html.cpp).
   appendWebAdminPasswordSettingsHtml(html, tr);
   html += R"html(

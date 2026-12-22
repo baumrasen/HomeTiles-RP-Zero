@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "src/core/config/config_manager.h"
+#include "src/fonts/ui_fonts.h"
 #include "src/core/i18n/i18n.h"
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/types/weather/weather_icons.h"
@@ -432,14 +433,37 @@ lv_obj_t* renderWeatherDetailTile(lv_obj_t* parent, int col, int row,
   lv_obj_remove_flag(hdr, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(hdr, LV_OBJ_FLAG_EVENT_BUBBLE);
 
+  auto pick_detail_day_font = [](uint8_t choice, bool is_compact) -> const lv_font_t* {
+    switch (choice) {
+      case 1: return &ui_font_20;
+      case 2: return &ui_font_24;
+      case 5: return &ui_font_28;
+      case 3: return &ui_font_32;
+      case 4: return &ui_font_40;
+      default: return is_compact ? &ui_font_20 : &ui_font_24;
+    }
+  };
+  auto pick_detail_meta_font = [](uint8_t choice, bool is_compact) -> const lv_font_t* {
+    switch (choice) {
+      case 1: return &ui_font_16;
+      case 2: return &ui_font_20;
+      case 5: return &ui_font_20;
+      case 3: return &ui_font_24;
+      case 4: return &ui_font_28;
+      default: return is_compact ? &ui_font_16 : &ui_font_20;
+    }
+  };
+  const lv_font_t* day_font = pick_detail_day_font(tile.sensor_value_font, compact);
+  const lv_font_t* meta_font = pick_detail_meta_font(tile.sensor_value_font, compact);
+
   slot.header_title = lv_label_create(hdr);
   lv_label_set_text(slot.header_title, tile.title.length() ? tile.title.c_str() : "Wetter");
-  lv_obj_set_style_text_font(slot.header_title, &ui_font_24, 0);
+  lv_obj_set_style_text_font(slot.header_title, day_font, 0);
   lv_obj_set_style_text_color(slot.header_title, lv_color_hex(ui_theme::text()), 0);
 
   slot.header_now = lv_label_create(hdr);
   lv_label_set_text(slot.header_now, "--");
-  lv_obj_set_style_text_font(slot.header_now, &ui_font_20, 0);
+  lv_obj_set_style_text_font(slot.header_now, meta_font, 0);
   lv_obj_set_style_text_color(slot.header_now, lv_color_hex(ui_theme::text_secondary()), 0);
 
   // Optional wrapped DWD weather report text (hidden when empty).
@@ -447,13 +471,11 @@ lv_obj_t* renderWeatherDetailTile(lv_obj_t* parent, int col, int row,
   lv_obj_set_width(slot.report_label, LV_PCT(100));
   lv_label_set_long_mode(slot.report_label, LV_LABEL_LONG_WRAP);
   lv_label_set_text(slot.report_label, "");
-  lv_obj_set_style_text_font(slot.report_label, &ui_font_16, 0);
+  lv_obj_set_style_text_font(slot.report_label, tile.sensor_value_font ? meta_font : &ui_font_16, 0);
   lv_obj_set_style_text_color(slot.report_label, lv_color_hex(ui_theme::text_secondary()), 0);
   lv_obj_add_flag(slot.report_label, LV_OBJ_FLAG_HIDDEN);
 
   slot.max_days = configured_days;
-  const lv_font_t* day_font = compact ? &ui_font_20 : &ui_font_24;
-  const lv_font_t* meta_font = compact ? &ui_font_16 : &ui_font_20;
   const uint32_t divider_col = ui_theme::light() ? 0xD1D5DBu : 0x2C2C2Eu;
 
   // Up to 6 vertical day rows (configured 3..6 via tile.sensor_decimals).

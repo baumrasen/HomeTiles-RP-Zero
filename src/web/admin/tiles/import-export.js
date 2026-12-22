@@ -128,6 +128,8 @@
       // other layouts' places come with the layout file (tile_layouts.h).
       const layoutsRequest = fetch('/api/layouts', {cache: 'no-store'})
         .then(res => res.ok ? res.json() : null).catch(() => null);
+      const notificationsRequest = fetch('/api/notifications', {cache: 'no-store'})
+        .then(res => res.ok ? res.json() : null).catch(() => null);
       const tilesLists = await Promise.all(folders.map(async folder => {
         const response = await fetch(
           '/api/tiles?folder=' + encodeURIComponent(folder.id) + '&layout=classic');
@@ -149,6 +151,7 @@
           Array.isArray(tilesLists[idx]) ? tilesLists[idx] : [];
       });
       const layoutData = await layoutsRequest;
+      const notificationsData = await notificationsRequest;
 
       const payload = {
         version: 3,
@@ -156,6 +159,8 @@
         folders: folders,
         grids: grids,
         settings_tile: exportSettingsTileState(layoutData),
+        notifications: (notificationsData?.success && notificationsData.settings && typeof notificationsData.settings === 'object')
+          ? notificationsData.settings : undefined,
         // Every layout goes with the tiles (user 2026-10-21): the bar and
         // upright places with the pages, the screensaver clock and where
         // Settings is parked per layout. Another screen takes the layouts
@@ -963,6 +968,33 @@
         throw new Error('Import layouts not restored');
       }
 
+      if (payload.notifications && typeof payload.notifications === 'object') {
+        const notifSettings = { ...payload.notifications };
+        if (Array.isArray(notifSettings.rules)) {
+          notifSettings.rules = notifSettings.rules.map(rule => {
+            if (!rule || typeof rule !== 'object') return rule;
+            const copy = { ...rule };
+            const openStr = String(copy.open || '');
+            if (openStr.startsWith('folder:')) {
+              const oldId = Number(openStr.slice(7));
+              if (sourceToTarget && sourceToTarget.has(oldId)) {
+                copy.open = 'folder:' + sourceToTarget.get(oldId);
+              }
+            }
+            return copy;
+          });
+        }
+        try {
+          await fetch('/api/notifications', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(notifSettings)
+          });
+        } catch (err) {
+          console.warn('Notification settings import skipped:', err);
+        }
+      }
+
       try { localStorage.removeItem('tileDrafts'); } catch (e) {}
       importProgress = null;
       setImportProgress(t('importComplete'), 'done', 'success');
@@ -1127,6 +1159,7 @@
       fd.append('weather_temperature_sensor', tile.weather_temperature_sensor || '');
       fd.append('weather_humidity_sensor', tile.weather_humidity_sensor || '');
       fd.append('weather_colored_icons', Number(tile.sensor_display_mode) === 1 ? '0' : '1');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }

@@ -149,6 +149,32 @@ lv_obj_t* render_weather_tile(lv_obj_t* parent, int col, int row, const Tile& ti
 
   const bool stacked_value = !show_forecast && weather_shows_condition(tile.span_w);
 
+  auto pick_value_font = [](uint8_t choice) -> const lv_font_t* {
+    switch (choice) {
+      case 1: return &ui_font_20;
+      case 2: return &ui_font_24;
+      case 5: return &ui_font_28;
+      case 3: return &ui_font_32;
+      case 4: return &ui_font_40;
+      default: return weather_tile::value_font();
+    }
+  };
+  auto pick_secondary_font = [](uint8_t choice, const lv_font_t* fallback) -> const lv_font_t* {
+    switch (choice) {
+      case 1: return &ui_font_16;
+      case 2: return &ui_font_20;
+      case 5: return &ui_font_20;
+      case 3: return &ui_font_24;
+      case 4: return &ui_font_28;
+      default: return fallback;
+    }
+  };
+  const lv_font_t* chosen_val_font = pick_value_font(tile.sensor_value_font);
+  const lv_font_t* chosen_cond_font = stacked_value
+                                          ? pick_secondary_font(tile.sensor_value_font, weather_tile::forecast_font())
+                                          : chosen_val_font;
+  const lv_font_t* chosen_fc_font = pick_secondary_font(tile.sensor_value_font, weather_tile::forecast_font());
+
   lv_obj_t* value_row = lv_obj_create(card);
   lv_obj_remove_style_all(value_row);
   lv_obj_set_size(value_row, stacked_value ? (tile_w - 2 * pad_hor) : LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -164,7 +190,7 @@ lv_obj_t* render_weather_tile(lv_obj_t* parent, int col, int row, const Tile& ti
   lv_obj_t* temp_label = nullptr;
 
   if (weather_shows_condition(tile.span_w)) {
-    const lv_font_t* condition_font = stacked_value ? weather_tile::forecast_font() : weather_tile::value_font();
+    const lv_font_t* condition_font = chosen_cond_font;
 
     condition_label = lv_label_create(value_row);
     set_label_style(condition_label,
@@ -184,14 +210,14 @@ lv_obj_t* render_weather_tile(lv_obj_t* parent, int col, int row, const Tile& ti
     if (!stacked_value) {
       sep_label = lv_label_create(value_row);
       set_label_style(sep_label, lv_color_hex(ui_theme::text()),
-                      weather_tile::value_font());
+                      chosen_val_font);
       lv_label_set_text(sep_label, "|");
       lv_obj_add_flag(sep_label, LV_OBJ_FLAG_HIDDEN);
     }
   }
 
   temp_label = lv_label_create(value_row);
-  set_label_style(temp_label, lv_color_hex(ui_theme::text()), weather_tile::value_font());
+  set_label_style(temp_label, lv_color_hex(ui_theme::text()), chosen_val_font);
   lv_label_set_text(temp_label, "--");
 
   if (!show_forecast) {
@@ -274,7 +300,7 @@ lv_obj_t* render_weather_tile(lv_obj_t* parent, int col, int row, const Tile& ti
         lv_obj_set_pos(icon, 0, weather_tile::kForecastIconTop);
 
         lv_obj_t* hi_val = lv_label_create(col);
-        set_label_style(hi_val, lv_color_hex(ui_theme::text()), weather_tile::forecast_font());
+        set_label_style(hi_val, lv_color_hex(ui_theme::text()), chosen_fc_font);
         lv_obj_set_style_text_align(hi_val, LV_TEXT_ALIGN_LEFT, 0);
         lv_label_set_text(hi_val, "");
         lv_obj_add_flag(hi_val, LV_OBJ_FLAG_HIDDEN);
@@ -286,7 +312,7 @@ lv_obj_t* render_weather_tile(lv_obj_t* parent, int col, int row, const Tile& ti
         lv_obj_add_flag(hi_unit, LV_OBJ_FLAG_HIDDEN);
 
         lv_obj_t* lo_val = lv_label_create(col);
-        set_label_style(lo_val, lv_color_hex(ui_theme::text()), weather_tile::forecast_font());
+        set_label_style(lo_val, lv_color_hex(ui_theme::text()), chosen_fc_font);
         lv_obj_set_style_text_align(lo_val, LV_TEXT_ALIGN_LEFT, 0);
         lv_label_set_text(lo_val, "");
         lv_obj_add_flag(lo_val, LV_OBJ_FLAG_HIDDEN);

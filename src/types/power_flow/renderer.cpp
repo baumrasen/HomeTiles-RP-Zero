@@ -1192,7 +1192,14 @@ void refresh(FlowTileState& st) {
   st.dirty = false;
   const ui_theme::SurfaceScope surface = tile_surface::scope(st.card);
   Inputs in;
-  in.has_pv = cached_watts(st.entities[kRolePv], in.pv);
+  float pv_primary = 0.0f;
+  const bool has_pv_primary = cached_watts(st.entities[kRolePv], pv_primary);
+  float pv_sec = 0.0f;
+  const bool has_pv_sec = st.extended && st.entities[kRolePvSecondary].length() > 0 &&
+                          cached_watts(st.entities[kRolePvSecondary], pv_sec);
+  in.has_pv = has_pv_primary || has_pv_sec;
+  in.pv = (has_pv_primary ? positive(pv_primary) : 0.0f) +
+          (has_pv_sec ? positive(pv_sec) : 0.0f);
   in.has_grid = cached_watts(st.entities[kRoleGrid], in.grid);
   in.has_grid_export = st.entities[kRoleGridExport].length() > 0 &&
                        cached_watts(st.entities[kRoleGridExport], in.grid_export);
@@ -1212,11 +1219,9 @@ void refresh(FlowTileState& st) {
       return String(prefix) + i18n::format_number(lang, a, 0) + " W";
     };
     if (st.pv_secondary_label) {
-      float pv_sec = 0.0f;
-      const bool has_pv_sec = cached_watts(st.entities[kRolePvSecondary], pv_sec);
       set_text(st.pv_secondary_label, fmt_power(has_pv_sec, pv_sec, ""));
     }
-    set_text(st.node[kNodePv].value, fmt_power(in.has_pv, in.pv, ""));
+    set_text(st.node[kNodePv].value, fmt_power(has_pv_primary, pv_primary, ""));
     if (st.grid_export_label) {
       set_text(st.grid_export_label, fmt_power(in.has_grid_export, in.grid_export, "< "));
       set_text(st.node[kNodeGrid].value, fmt_power(in.has_grid, in.grid >= 0.0f ? in.grid : 0.0f, "> "));

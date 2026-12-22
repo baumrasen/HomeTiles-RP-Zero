@@ -59,6 +59,7 @@ class LinkPairingManager {
   // User confirmed the 6-digit number on the panel/Web Admin.
   bool confirm(BridgeWorker& worker);
   void cancel();
+  void clearKeyOnly();
   void clearPairing();
 
   LinkPairPhase phase() const;

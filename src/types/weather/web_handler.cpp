@@ -23,7 +23,12 @@ void apply_weather_fields_from_request(WebServer& server, Tile& tile) {
 #else
   tile.sensor_decimals = 0xFF;
 #endif
-  tile.sensor_value_font = 0;
+  if (server.hasArg("sensor_value_font")) {
+    const int raw = server.arg("sensor_value_font").toInt();
+    tile.sensor_value_font = (raw >= 1 && raw <= SENSOR_VALUE_FONT_MAX)
+                                 ? static_cast<uint8_t>(raw)
+                                 : 0;
+  }
   uint8_t popup_mode = TILE_POPUP_OPEN_SHORT_PRESS;
   if (server.hasArg("popup_open_mode")) {
     popup_mode = (server.arg("popup_open_mode").toInt() == TILE_POPUP_OPEN_SHORT_PRESS)

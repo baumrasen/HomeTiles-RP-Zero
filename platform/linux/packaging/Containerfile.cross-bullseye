@@ -1,0 +1,74 @@
+# Cross-compilation container for HomeTiles Linux on Debian/Raspbian 11 (Bullseye):
+#   - Raspberry Pi Zero 1 / W (32-bit ARMv6ZK hard-float, glibc 2.31, official Raspbian Bullseye ARMv6 sysroot)
+#   - Raspberry Pi Zero 2 W   (64-bit ARMv8 Cortex-A53, Debian Bullseye arm64)
+FROM docker.io/library/debian:bullseye-slim
+
+RUN printf 'deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n' > /etc/apt/sources.list \
+ && rm -rf /etc/apt/sources.list.d/* \
+ && apt-get -o Acquire::Check-Valid-Until=false update \
+ && apt-get install -y --no-install-recommends \
+    cmake \
+    ninja-build \
+    pkg-config \
+    gcc-arm-linux-gnueabihf \
+    g++-arm-linux-gnueabihf \
+    binutils \
+    dpkg-dev \
+    curl \
+    python3 \
+    ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+# Populate a clean ARMv6 Raspbian Bullseye sysroot under /opt/sysroot-armv6 so crt*.o,
+# libgcc.a, libstdc++, libc (2.31), and libdrm are genuine ARMv6 (no ARMv7 Thumb-2 SIGILL on Pi Zero 1).
+RUN python3 - <<'PY'
+import gzip, os, subprocess, urllib.request
+
+MIRROR = "http://raspbian.raspberrypi.com/raspbian"
+PKGS_URL = f"{MIRROR}/dists/bullseye/main/binary-armhf/Packages.gz"
+WANT = {
+    "libc6", "libc6-dev", "linux-libc-dev",
+    "libgcc-s1", "libgcc-10-dev",
+    "libstdc++6", "libstdc++-10-dev",
+    "libdrm2", "libdrm-dev", "libdrm-common",
+    "libdrm-amdgpu1", "libdrm-etnaviv1", "libdrm-exynos1",
+    "libdrm-freedreno1", "libdrm-nouveau2", "libdrm-omap1",
+    "libdrm-radeon1", "libdrm-tegra0",
+    "libpciaccess0", "libpciaccess-dev",
+    "rpcsvc-proto",
+}
+
+print("Fetching Raspbian Bullseye armhf package index...")
+raw = gzip.decompress(urllib.request.urlopen(PKGS_URL, timeout=60).read()).decode("utf-8", "replace")
+files = {}
+pkg = None
+for line in raw.splitlines():
+    if line.startswith("Package: "):
+        pkg = line[9:].strip()
+    elif line.startswith("Filename: ") and pkg in WANT and pkg not in files:
+        files[pkg] = line[10:].strip()
+
+missing = WANT - set(files)
+if missing:
+    print("Optional/missing packages:", missing)
+
+os.makedirs("/opt/sysroot-armv6", exist_ok=True)
+for name, rel in sorted(files.items()):
+    url = f"{MIRROR}/{rel}"
+    deb = f"/tmp/{name}.deb"
+    print("Downloading", name)
+    urllib.request.urlretrieve(url, deb)
+    subprocess.run(["dpkg-deb", "-x", deb, "/opt/sysroot-armv6"], check=True)
+    os.remove(deb)
+
+# Fix absolute symlinks inside /opt/sysroot-armv6 (e.g. /lib/arm-linux-gnueabihf/...).
+for root, _, filenames in os.walk("/opt/sysroot-armv6"):
+    for fn in filenames:
+        p = os.path.join(root, fn)
+        if os.path.islink(p):
+            target = os.readlink(p)
+            if target.startswith("/"):
+                rel_target = os.path.relpath("/opt/sysroot-armv6" + target, root)
+                os.unlink(p)
+                os.symlink(rel_target, p)
+PY

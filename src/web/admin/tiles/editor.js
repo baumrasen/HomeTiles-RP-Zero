@@ -358,6 +358,7 @@
     }
     bindLive(weatherPopupModeSelect, 'change', 'weatherPopupMode', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(weatherColoredIconsCheck, 'change', 'weatherColoredIcons', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(document.getElementById(prefix + '_weather_value_font'), 'change', 'weatherValueFont', () => { updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(sensorInvertSignCheck, 'change', 'sensorInvertSign', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(sensorPopupSwitchSelect, 'change', 'sensorPopupSwitch', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energySelect, 'change', 'energyEntity', () => {
