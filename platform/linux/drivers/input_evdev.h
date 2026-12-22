@@ -52,6 +52,8 @@ class EvdevTouchInput {
 
  private:
   static void lvglReadCb(lv_indev_t* indev, lv_indev_data_t* data);
+  bool tryOpenDevice(bool log_missing);
+  void closeDevice();
   void pollEvents();
 
   int fd_ = -1;
@@ -62,8 +64,10 @@ class EvdevTouchInput {
   bool pressed_ = false;
   uint16_t screen_w_ = 1920;
   uint16_t screen_h_ = 1080;
+  uint32_t last_probe_ms_ = 0;
   TouchCalibration cal_{};
   TouchPoint last_mapped_{};
+  std::string configured_path_;
   std::string device_path_;
   std::string device_name_;
   lv_indev_t* indev_ = nullptr;

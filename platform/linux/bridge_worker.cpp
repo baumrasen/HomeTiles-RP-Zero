@@ -203,7 +203,7 @@ void BridgeWorker::workerLoop() {
                         cfg.mqtt_host, static_cast<unsigned>(cfg.mqtt_port), client_id.c_str());
             const std::string base =
                 cfg.mqtt_base_topic[0] != '\0' ? std::string(cfg.mqtt_base_topic) : "tab5_lvgl";
-            client.publish((base + "/stat/" + device_id_ + "/availability").c_str(), "online", true);
+            client.publish((base + "/stat/connected").c_str(), "1", true);
           } else {
             setStatus(std::string("MQTT retry: ") + cfg.mqtt_host);
             next_retry_ms = now + 5000;

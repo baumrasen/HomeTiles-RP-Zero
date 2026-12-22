@@ -19,6 +19,8 @@
 #include "src/types/energy/renderer.h"
 #include "src/types/power_flow/renderer.h"
 #include "src/types/buffer_tank/renderer.h"
+#include "src/types/dual_graph/renderer.h"
+#include "src/types/energy_chart/renderer.h"
 #include "src/types/vacuum/vacuum_tile.h"
 #include "src/types/weather/renderer.h"
 #include "src/types/media/renderer.h"
@@ -41,6 +43,8 @@
 #include "src/types/energy/web_handler.h"
 #include "src/types/power_flow/web_handler.h"
 #include "src/types/buffer_tank/web_handler.h"
+#include "src/types/dual_graph/web_handler.h"
+#include "src/types/energy_chart/web_handler.h"
 #include "src/types/weather/web_handler.h"
 #include "src/types/media/web_handler.h"
 #include "src/types/climate/web_handler.h"
@@ -64,6 +68,8 @@
 #include "src/types/energy/web_html.h"
 #include "src/types/power_flow/web_html.h"
 #include "src/types/buffer_tank/web_html.h"
+#include "src/types/dual_graph/web_html.h"
+#include "src/types/energy_chart/web_html.h"
 #include "src/types/weather/web_html.h"
 #include "src/types/media/web_html.h"
 #include "src/types/climate/web_html.h"
@@ -86,6 +92,8 @@
 #include "src/types/energy/web_scripts.h"
 #include "src/types/power_flow/web_scripts.h"
 #include "src/types/buffer_tank/web_scripts.h"
+#include "src/types/dual_graph/web_scripts.h"
+#include "src/types/energy_chart/web_scripts.h"
 #include "src/types/weather/web_scripts.h"
 #include "src/types/media/web_scripts.h"
 #include "src/types/climate/web_scripts.h"
@@ -109,6 +117,8 @@
 #include "src/types/energy/web_styles.h"
 #include "src/types/power_flow/web_styles.h"
 #include "src/types/buffer_tank/web_styles.h"
+#include "src/types/dual_graph/web_styles.h"
+#include "src/types/energy_chart/web_styles.h"
 #include "src/types/weather/web_styles.h"
 #include "src/types/media/web_styles.h"
 #include "src/types/climate/web_styles.h"
@@ -278,6 +288,26 @@ lv_obj_t* render_buffer_tank_wrapper(lv_obj_t* parent,
                                       GridType grid_type,
                                       scene_publish_cb_t) {
   return render_buffer_tank_tile(parent, col, row, tile, index, grid_type);
+}
+
+lv_obj_t* render_dual_graph_wrapper(lv_obj_t* parent,
+                                    int col,
+                                    int row,
+                                    const Tile& tile,
+                                    uint8_t index,
+                                    GridType grid_type,
+                                    scene_publish_cb_t) {
+  return render_dual_graph_tile(parent, col, row, tile, index, grid_type);
+}
+
+lv_obj_t* render_energy_chart_wrapper(lv_obj_t* parent,
+                                      int col,
+                                      int row,
+                                      const Tile& tile,
+                                      uint8_t index,
+                                      GridType grid_type,
+                                      scene_publish_cb_t) {
+  return render_energy_chart_tile(parent, col, row, tile, index, grid_type);
 }
 
 lv_obj_t* render_media_wrapper(lv_obj_t* parent,
@@ -450,6 +480,16 @@ bool apply_buffer_tank_wrapper(WebServer& server, Tile& tile, const TileTypeAppl
   return true;
 }
 
+bool apply_dual_graph_wrapper(WebServer& server, Tile& tile, const TileTypeApplyContext&) {
+  apply_dual_graph_fields_from_request(server, tile);
+  return true;
+}
+
+bool apply_energy_chart_wrapper(WebServer& server, Tile& tile, const TileTypeApplyContext&) {
+  apply_energy_chart_fields_from_request(server, tile);
+  return true;
+}
+
 bool apply_media_wrapper(WebServer& server, Tile& tile, const TileTypeApplyContext&) {
   apply_media_fields_from_request(server, tile);
   return true;
@@ -554,6 +594,14 @@ void append_power_flow_fields_wrapper(String& html, const TileTypeWebContext& ct
 
 void append_buffer_tank_fields_wrapper(String& html, const TileTypeWebContext& ctx) {
   append_buffer_tank_fields_html(html, safeString(ctx.tab_id));
+}
+
+void append_dual_graph_fields_wrapper(String& html, const TileTypeWebContext& ctx) {
+  append_dual_graph_fields_html(html, safeString(ctx.tab_id));
+}
+
+void append_energy_chart_fields_wrapper(String& html, const TileTypeWebContext& ctx) {
+  append_energy_chart_fields_html(html, safeString(ctx.tab_id));
 }
 
 void append_media_fields_wrapper(String& html, const TileTypeWebContext& ctx) {
@@ -707,6 +755,42 @@ const TileTypeDescriptor kTileTypes[] = {
     append_buffer_tank_fields_wrapper,
     append_buffer_tank_styles,
     append_buffer_tank_scripts
+  },
+  {
+    TILE_DUAL_GRAPH,
+    "Dual-Graph",
+    "dual-graph",
+    "dual_graph",
+    "dual_graph",
+    nullptr,
+    "loadDualGraphFields",
+    "saveDualGraphFields",
+    "resetDualGraphFields",
+    0x2A2A2A,
+    false,
+    render_dual_graph_wrapper,
+    apply_dual_graph_wrapper,
+    append_dual_graph_fields_wrapper,
+    append_dual_graph_styles,
+    append_dual_graph_scripts
+  },
+  {
+    TILE_ENERGY_CHART,
+    "Energiediagramm",
+    "energy-chart",
+    "energy_chart",
+    "energy_chart",
+    nullptr,
+    "loadEnergyChartFields",
+    "saveEnergyChartFields",
+    "resetEnergyChartFields",
+    0x2A2A2A,
+    false,
+    render_energy_chart_wrapper,
+    apply_energy_chart_wrapper,
+    append_energy_chart_fields_wrapper,
+    append_energy_chart_styles,
+    append_energy_chart_scripts
   },
   {
     TILE_WEATHER,
@@ -1141,6 +1225,8 @@ static const char* localized_tile_type_label(const TileTypeDescriptor& entry) {
     case TILE_ENERGY: return tr.tile_type_energy;
     case TILE_POWER_FLOW: return i18n::power_flow_label(language, i18n::PowerFlowLabel::Type);
     case TILE_BUFFER_TANK: return i18n::buffer_tank_label(language, i18n::BufferTankLabel::Type);
+    case TILE_DUAL_GRAPH: return i18n::dual_graph_label(language, i18n::DualGraphLabel::Type);
+    case TILE_ENERGY_CHART: return i18n::energy_chart_label(language, i18n::EnergyChartLabel::Type);
     case TILE_WEATHER: return tr.tile_type_weather;
     case TILE_SCENE: return tr.tile_type_scene;
     case TILE_FOLDER: return tr.tile_type_folder;

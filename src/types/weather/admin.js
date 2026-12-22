@@ -20,6 +20,12 @@ function maybeFillTitleFromWeather(tab) {
     if (popupModeEl) popupModeEl.value = (data.popup_open_mode !== undefined) ? String(data.popup_open_mode) : '1';
     const colored = document.getElementById(prefix + '_weather_colored_icons');
     if (colored) colored.checked = data?.weather_colored_icons !== undefined ? !['0', 'false'].includes(String(data.weather_colored_icons)) : Number(data?.sensor_display_mode) !== 1;
+    const fontEl = document.getElementById(prefix + '_weather_value_font');
+    if (fontEl) {
+      fontEl.value = (data?.sensor_value_font !== undefined && data?.sensor_value_font !== null)
+        ? String(data.sensor_value_font) : '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
     maybeFillTitleFromWeather(tab);
   }
 
@@ -33,6 +39,7 @@ function maybeFillTitleFromWeather(tab) {
     formData.append('popup_open_mode', document.getElementById(prefix + '_weather_popup_open_mode')?.value || '1');
     const colored = document.getElementById(prefix + '_weather_colored_icons');
     if (colored) formData.append('weather_colored_icons', colored.checked ? '1' : '0');
+    formData.append('sensor_value_font', document.getElementById(prefix + '_weather_value_font')?.value || '0');
   }
 
   function resetWeatherFields(tab) {
@@ -48,6 +55,11 @@ function maybeFillTitleFromWeather(tab) {
     if (popupModeEl) popupModeEl.value = '1';
     const colored = document.getElementById(prefix + '_weather_colored_icons');
     if (colored) colored.checked = true;
+    const fontEl = document.getElementById(prefix + '_weather_value_font');
+    if (fontEl) {
+      fontEl.value = '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
   }
 
   // --- Tile preview -------------------------------------------------------
@@ -317,7 +329,10 @@ function maybeFillTitleFromWeather(tab) {
     const at = (left, top) => 'left:' + (left - 3).toFixed(2) + 'px;top:' + (top - 3).toFixed(2) + 'px;';
 
     // Condition | temperature.
-    const valueFont = font(L.value);
+    const weatherFontPxMap = { 1: 20, 2: 24, 5: 28, 3: 32, 4: 40 };
+    const chosenPx = weatherFontPxMap[Number(tile?.sensor_value_font)] || 0;
+    const valueSpec = chosenPx ? { px: chosenPx, line: Math.round(chosenPx * 1.25), base: Math.round(chosenPx * 0.22) } : L.value;
+    const valueFont = font(valueSpec);
     const hasTemp = !!state && state.temperature !== null;
     let tempText = hasTemp ? weatherPreviewTemp(state.temperature) + (state.unit ? ' ' + state.unit : '') : '--';
     if (state?.humidity) tempText += ' \u00B7 ' + state.humidity;

@@ -22,6 +22,8 @@ struct SensorPopupInit {
   // The tile's per-tile icon colors (tile_icon_colors.h): the header icon
   // takes the same color as the tile icon for the current state.
   String icon_colors;
+  // Optional linked switch entity toggled directly inside the sensor popup.
+  String switch_entity;
   // Rules that force the tile icon color (another entity, entity color):
   // the header shows the tile icon's color from the opening, and the icon of
   // their matching rule (tile_rule_icon.h codepoint, 0 = the tile's own).

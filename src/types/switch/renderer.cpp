@@ -807,14 +807,20 @@ lv_obj_t* render_switch_tile(lv_obj_t* parent, int col, int row, const Tile& til
     }
   }
 
+  const bool popup_only = switchPopupOnly(tile);
   SwitchEventData* event_data = new SwitchEventData{tile.sensor_entity, tile.title, grid_type, index, view};
   if (view && view->bar) {
     lv_obj_add_event_cb(view->bar, bar_draw_cb, LV_EVENT_DRAW_MAIN, view);
-    // Only these codes: the bar's own DELETE comes after the card freed the
-    // event data.
-    for (const lv_event_code_t code : {LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED,
-                                       LV_EVENT_PRESS_LOST, LV_EVENT_CLICKED}) {
-      lv_obj_add_event_cb(view->bar, bar_event_cb, code, event_data);
+    if (popup_only) {
+      lv_obj_remove_flag(view->bar, LV_OBJ_FLAG_CLICKABLE);
+      lv_obj_add_flag(view->bar, LV_OBJ_FLAG_EVENT_BUBBLE);
+    } else {
+      // Only these codes: the bar's own DELETE comes after the card freed the
+      // event data.
+      for (const lv_event_code_t code : {LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED,
+                                         LV_EVENT_PRESS_LOST, LV_EVENT_CLICKED}) {
+        lv_obj_add_event_cb(view->bar, bar_event_cb, code, event_data);
+      }
     }
   }
 
@@ -825,16 +831,18 @@ lv_obj_t* render_switch_tile(lv_obj_t* parent, int col, int row, const Tile& til
     const lv_event_code_t toggle_event =
         popup_on_short ? LV_EVENT_LONG_PRESSED : LV_EVENT_SHORT_CLICKED;
 
-    lv_obj_add_event_cb(
-        container,
-        [](lv_event_t* e) {
-          lv_event_code_t code = lv_event_get_code(e);
-          if (code != LV_EVENT_SHORT_CLICKED && code != LV_EVENT_LONG_PRESSED) return;
-          SwitchEventData* data = static_cast<SwitchEventData*>(lv_event_get_user_data(e));
-          toggle_switch_tile(data);
-        },
-        toggle_event,
-        event_data);
+    if (!popup_only) {
+      lv_obj_add_event_cb(
+          container,
+          [](lv_event_t* e) {
+            lv_event_code_t code = lv_event_get_code(e);
+            if (code != LV_EVENT_SHORT_CLICKED && code != LV_EVENT_LONG_PRESSED) return;
+            SwitchEventData* data = static_cast<SwitchEventData*>(lv_event_get_user_data(e));
+            toggle_switch_tile(data);
+          },
+          toggle_event,
+          event_data);
+    }
 
     {
       lv_obj_add_event_cb(

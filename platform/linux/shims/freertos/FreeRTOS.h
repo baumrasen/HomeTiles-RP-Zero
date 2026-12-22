@@ -1,7 +1,12 @@
 #pragma once
 
+#include <cassert>
 #include <cstdint>
 #include <mutex>
+
+#ifndef configASSERT
+#define configASSERT(x) assert(x)
+#endif
 
 using BaseType_t = int;
 using UBaseType_t = unsigned int;

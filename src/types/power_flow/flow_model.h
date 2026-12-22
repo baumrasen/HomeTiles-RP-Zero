@@ -19,7 +19,13 @@ enum Role : uint8_t {
   kRoleBattery = 2,
   kRoleBatteryCharge = 3,
   kRoleHome = 4,
-  kRoleCount = 5,
+  kRoleGridExport = 5,
+  kRolePvSecondary = 6,
+  kRoleDailyPv = 7,
+  kRoleDailyExport = 8,
+  kRoleDailyImport = 9,
+  kRoleDailyHome = 10,
+  kRoleCount = 11,
 };
 
 // The six lines between the nodes, in drawing order.
@@ -52,12 +58,14 @@ constexpr float kIdleWatts = 10.0f;
 struct Inputs {
   bool has_pv = false;
   bool has_grid = false;
+  bool has_grid_export = false;
   bool has_battery = false;
   bool has_home = false;
-  float pv = 0.0f;       // W produced; negative readings count as 0.
-  float grid = 0.0f;     // W, + import, - export.
-  float battery = 0.0f;  // W, + discharge, - charge.
-  float home = 0.0f;     // W used, only with has_home.
+  float pv = 0.0f;           // W produced; negative readings count as 0.
+  float grid = 0.0f;         // W, + import, - export (or pure import when has_grid_export).
+  float grid_export = 0.0f;  // W exported when separate production sensor is configured.
+  float battery = 0.0f;      // W, + discharge, - charge.
+  float home = 0.0f;         // W used, only with has_home.
 };
 
 struct Flows {
@@ -79,15 +87,16 @@ inline Flows compute(const Inputs& in) {
   Flows out;
   const float solar = in.has_pv ? positive(in.pv) : 0.0f;
   const float grid_in = in.has_grid ? positive(in.grid) : 0.0f;
-  const float grid_out = in.has_grid ? positive(-in.grid) : 0.0f;
+  const float grid_out = in.has_grid_export ? positive(in.grid_export)
+                                            : (in.has_grid ? positive(-in.grid) : 0.0f);
   const float battery_out = in.has_battery ? positive(in.battery) : 0.0f;
   const float battery_in = in.has_battery ? positive(-in.battery) : 0.0f;
 
   // Exports come from solar first, then from the battery.
-  const float pv_grid = fminf(solar, grid_out);
-  const float battery_grid = fminf(battery_out, grid_out - pv_grid);
+  const float pv_grid = in.has_grid_export ? (in.has_pv ? grid_out : 0.0f) : fminf(solar, grid_out);
+  const float battery_grid = in.has_grid_export ? 0.0f : fminf(battery_out, grid_out - pv_grid);
   // Charging takes what solar leaves, then the grid.
-  const float solar_left = solar - pv_grid;
+  const float solar_left = positive(solar - pv_grid);
   const float pv_battery = fminf(solar_left, battery_in);
   const float grid_battery = fminf(grid_in, positive(battery_in - pv_battery));
   // Everything else goes home.
@@ -106,7 +115,7 @@ inline Flows compute(const Inputs& in) {
     if (!(watts >= kIdleWatts)) watts = 0.0f;
   }
 
-  out.home_known = in.has_home || in.has_pv || in.has_grid || in.has_battery;
+  out.home_known = in.has_home || in.has_pv || in.has_grid || in.has_grid_export || in.has_battery;
   out.home = in.has_home ? positive(in.home) : pv_home + grid_home + battery_home;
 
   float best = kIdleWatts;

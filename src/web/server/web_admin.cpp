@@ -228,6 +228,8 @@ bool WebAdminServer::start() {
       auto& packs = hometiles_linux::WeatherIconPacks::instance();
       String out = "{\"active\":\"";
       out += packs.activePack().c_str();
+      out += "\",\"anim\":\"";
+      out += hometiles_linux::weatherAnimModeName(packs.animMode());
       out += "\",\"packs\":[";
       const auto list = packs.listPacks();
       for (size_t i = 0; i < list.size(); ++i) {
@@ -240,13 +242,29 @@ bool WebAdminServer::start() {
       server.send(200, "application/json", out);
     }));
     server.on("/api/weather-icon-packs", HTTP_POST, guarded([this]() {
-      const String pack = server.hasArg("pack") ? server.arg("pack") : String();
-      if (!hometiles_linux::WeatherIconPacks::instance().setActivePack(pack.c_str())) {
-        server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid weather icon pack\"}");
-        return;
+      auto& packs = hometiles_linux::WeatherIconPacks::instance();
+      if (server.hasArg("pack")) {
+        const String pack = server.arg("pack");
+        if (!packs.setActivePack(pack.c_str())) {
+          server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid weather icon pack\"}");
+          return;
+        }
+      }
+      if (server.hasArg("anim")) {
+        hometiles_linux::WeatherAnimMode mode = hometiles_linux::WeatherAnimMode::Auto;
+        if (!hometiles_linux::parseWeatherAnimMode(server.arg("anim").c_str(), mode)) {
+          server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid animation mode\"}");
+          return;
+        }
+        packs.setAnimMode(mode);
       }
       tiles_request_reload_all();
-      server.send(200, "application/json", "{\"success\":true}");
+      String out = "{\"success\":true,\"active\":\"";
+      out += packs.activePack().c_str();
+      out += "\",\"anim\":\"";
+      out += hometiles_linux::weatherAnimModeName(packs.animMode());
+      out += "\"}";
+      server.send(200, "application/json", out);
     }));
     server.on("/api/weather-icon-packs/icon", HTTP_GET, guarded([this]() {
       const String name = server.hasArg("name") ? server.arg("name") : String();
@@ -339,6 +357,12 @@ bool WebAdminServer::start() {
               guarded(withStorageHold([this]() { this->handleNotifications(); })));
     server.on("/api/notifications/action", HTTP_POST,
               guarded([this]() { this->handleNotificationAction(); }));
+    server.on("/api/audio", HTTP_GET,
+              guarded([this]() { this->handleAudio(); }));
+    server.on("/api/audio", HTTP_POST,
+              guarded(withStorageHold([this]() { this->handleAudio(); })));
+    server.on("/api/audio/test", HTTP_POST,
+              guarded([this]() { this->handleAudioTest(); }));
     server.on("/api/local-camera", HTTP_GET,
               guarded([this]() { this->handleLocalCamera(); }));
     server.on("/api/local-camera", HTTP_POST,

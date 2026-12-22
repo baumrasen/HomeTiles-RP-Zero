@@ -58,6 +58,31 @@
 #define strlen_P(s) std::strlen((s))
 #endif
 
+// glibc added strlcpy/strlcat in 2.38; provide BSD-compatible inline fallbacks
+// for older Linux distributions such as Debian/Raspbian 11 (Bullseye, glibc 2.31).
+#if defined(__GLIBC__) && ((__GLIBC__ < 2) || (__GLIBC__ == 2 && __GLIBC_MINOR__ < 38))
+static inline size_t strlcpy(char* dst, const char* src, size_t size) {
+  const size_t srclen = src ? std::strlen(src) : 0;
+  if (size > 0 && dst) {
+    const size_t copy = (srclen >= size) ? (size - 1) : srclen;
+    if (copy > 0) std::memcpy(dst, src, copy);
+    dst[copy] = '\0';
+  }
+  return srclen;
+}
+static inline size_t strlcat(char* dst, const char* src, size_t size) {
+  const size_t srclen = src ? std::strlen(src) : 0;
+  if (!dst || size == 0) return srclen;
+  const size_t dstlen = strnlen(dst, size);
+  if (dstlen == size) return size + srclen;
+  const size_t avail = size - dstlen - 1;
+  const size_t copy = (srclen > avail) ? avail : srclen;
+  if (copy > 0) std::memcpy(dst + dstlen, src, copy);
+  dst[dstlen + copy] = '\0';
+  return dstlen + srclen;
+}
+#endif
+
 using byte = uint8_t;
 using boolean = bool;
 
@@ -419,3 +444,7 @@ class LinuxEspClass {
 };
 
 extern LinuxEspClass ESP;
+
+inline bool isDigit(int c) {
+  return std::isdigit(static_cast<unsigned char>(c)) != 0;
+}

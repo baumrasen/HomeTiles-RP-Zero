@@ -256,12 +256,19 @@ inline int shadow_width_for(int radius) {
 // landscape panels, of the screen width on portrait ones (like the 480x480
 // panels; a card over the whole portrait height left the square content
 // above a large gap, user 2026-10-07).
+#if defined(DEVICE_LINUX_RPZ)
+// Linux supports both 1920x1080 and 1280x720 at runtime; size popup cards to
+// the 720x720 design card so every popup fits cleanly in both modes.
+constexpr int kCardWidth = 720 - (kCardMargin * 2);
+constexpr int kCardHeight = 720 - (kCardMargin * 2);
+#else
 constexpr int kCardWidth =
     (SCREEN_WIDTH > SCREEN_HEIGHT)
         ? (SCREEN_HEIGHT - (kCardMargin * 2))
         : (SCREEN_WIDTH - (kCardMargin * 2));
 constexpr int kCardHeight =
     (SCREEN_HEIGHT > SCREEN_WIDTH) ? kCardWidth : (SCREEN_HEIGHT - (kCardMargin * 2));
+#endif
 // A card that fills a square screen: its shadow would lie outside it.
 constexpr bool kCardFillsScreen = kCardWidth == SCREEN_WIDTH && kCardHeight == SCREEN_HEIGHT;
 // PIN keypad keys at most this share of the card height, per mille. On the

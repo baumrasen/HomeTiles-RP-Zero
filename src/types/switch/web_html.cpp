@@ -82,6 +82,11 @@ void append_switch_fields_html(String& html, const String& tab_id) {
   append_switch_choice(html, tab_id, "switch_value_font", tr.sensor_value_size, sizes, 6, size_attrs);
   const SwitchChoice presses[] = {{"0", tr.long_press}, {"1", tr.short_press}};
   append_switch_choice(html, tab_id, "switch_popup_open_mode", tr.popup_open, presses, 2);
-  html += R"html(            </div>
+  html += R"html(              <label class="checkbox-label"><input type="checkbox" id=")html";
+  html += tab_id;
+  html += R"html(_switch_popup_only"> )html";
+  html += tr.switch_popup_only;
+  html += R"html(</label>
+            </div>
 )html";
 }

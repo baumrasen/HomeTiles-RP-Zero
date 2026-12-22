@@ -429,6 +429,7 @@
       applyPowerFlowPreview(tileElem, {
         flow_entities: powerFlowRecordFromInputs(prefix),
         key_code: powerFlowOptionsFromInputs(prefix),
+        sensor_value_font: Number(document.getElementById(prefix + '_flow_value_font')?.value || 0),
         span_w: tileSpan('span_w'),
         span_h: tileSpan('span_h'),
         title,
@@ -441,12 +442,30 @@
       applyBufferTankPreview(tileElem, {
         sensor_entity: String(document.getElementById(prefix + '_buffer_level_entity')?.value || '').trim(),
         flow_entities: bufferTankRecordFromInputs(prefix),
+        sensor_value_font: Number(document.getElementById(prefix + '_buffer_tank_value_font')?.value || 0),
         span_w: tileSpan('span_w'),
         span_h: tileSpan('span_h'),
         title
       }, sensorMetaCache);
     } else {
       tileElem.querySelectorAll(':scope > .buffer-tank-preview').forEach(node => node.remove());
+    }
+    if (previewKind === 'dual_graph' && typeof applyDualGraphPreview === 'function') {
+      applyDualGraphPreview(tileElem, {
+        sensor_entity: String(document.getElementById(prefix + '_dual_sensor1_entity')?.value || '').trim(),
+        flow_entities: String(document.getElementById(prefix + '_dual_sensor2_entity')?.value || '').trim(),
+        sensor_unit: String(document.getElementById(prefix + '_dual_unit1')?.value || '').trim(),
+        scene_alias: String(document.getElementById(prefix + '_dual_unit2')?.value || '').trim(),
+        sensor_value_font: Number(document.getElementById(prefix + '_dual_value_font')?.value || 0),
+        title
+      }, sensorMetaCache);
+    } else {
+      tileElem.querySelectorAll(':scope > .dual-graph-preview').forEach(node => node.remove());
+    }
+    if (previewKind === 'energy_chart' && typeof applyEnergyChartPreview === 'function') {
+      applyEnergyChartPreview(tileElem, { title });
+    } else {
+      tileElem.querySelectorAll(':scope > .energy-chart-preview').forEach(node => node.remove());
     }
     if (typeof applyTileRulesTint === 'function' && typeof collectIconColorRecord === 'function' &&
         typeof iconColorOwnEntity === 'function') {

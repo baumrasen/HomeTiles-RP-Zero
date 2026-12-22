@@ -48,6 +48,7 @@ struct SensorGraphArea {
   lv_obj_t* icon = nullptr;
   uint32_t fallback_rgb = 0;
   bool has_fallback = false;
+  bool overlay_on_bar = false;
   uint8_t* masks = nullptr;  // the area's, then the line's
   size_t capacity = 0;
   int16_t* tops = nullptr;
@@ -160,15 +161,21 @@ static void sensor_graph_area_cb(lv_event_t* e) {
   lv_draw_image_dsc_init(&image);
   image.base.layer = layer;
   image.src = &area->area;
-  image.recolor = lv_obj_get_style_bg_color(frame, LV_PART_MAIN);
-  image.recolor_opa = LV_OPA_COVER;
-  image.opa =
-      tone_color::control_opa(ui_surface_style::icon_glow_percent(), tile_icon_disc::see_through(lv_obj_get_parent(frame)));
+  if (area->overlay_on_bar) {
+    image.recolor = lv_color_hex(0xFFFFFF);
+    image.recolor_opa = LV_OPA_COVER;
+    image.opa = 42;
+  } else {
+    image.recolor = lv_obj_get_style_bg_color(frame, LV_PART_MAIN);
+    image.recolor_opa = LV_OPA_COVER;
+    image.opa =
+        tone_color::control_opa(ui_surface_style::icon_glow_percent(), tile_icon_disc::see_through(lv_obj_get_parent(frame)));
+  }
   const lv_area_t area_at = {coords.x1, coords.y1 + area->rows.area_top, coords.x2, coords.y2};
   lv_draw_image(layer, &image, &area_at);
   image.src = &area->line;
-  image.recolor = line_color;
-  image.opa = LV_OPA_COVER;
+  image.recolor = area->overlay_on_bar ? lv_color_hex(0xFFFFFF) : line_color;
+  image.opa = area->overlay_on_bar ? 235 : LV_OPA_COVER;
   const lv_area_t line_at = {coords.x1, coords.y1 + area->rows.line_top, coords.x2,
                              coords.y1 + area->rows.line_top + area->rows.line_rows - 1};
   lv_draw_image(layer, &image, &line_at);
@@ -206,6 +213,7 @@ struct SensorEventData {
   bool editable = false;
   // Per-tile icon colors for the popup header icon.
   String icon_colors;
+  String switch_entity;
 };
 
 static bool is_disabled_token(const String& value);
@@ -263,6 +271,7 @@ static void sensor_popup_click_cb(lv_event_t* e) {
   init.state_history_mode = popup_state_history(data->entity_id, init.value, init.unit);
   init.editable = data->editable;
   init.icon_colors = data->icon_colors;
+  init.switch_entity = data->switch_entity;
   if (init.editable) {
     const EditableValue value = parse_editable_value(haBridgeConfig.findEditableValue(data->entity_id));
     init.value = value.state; init.unit = value.unit;
@@ -319,8 +328,9 @@ lv_obj_t* render_sensor_tile(lv_obj_t* parent, int col, int row, const Tile& til
   // 0 the value, 1 the gauge, 2 the graph, then the looks (sensor_look.h).
   const uint8_t display_mode = tile.span_h == 0.5f ? 0 : tile.sensor_display_mode;
   const bool gauge_enabled = (display_mode == 1);
-  const bool graph_enabled = (display_mode == 2);
+  const bool graph_enabled = sensor_look::has_graph(display_mode);
   const bool look_enabled = sensor_look::is_look(display_mode);
+  const bool combined_bar_graph = (display_mode == sensor_look::kLevelUpGraph);
   // The bounds with their decimals (gauge_range.h, issue #83).
   float gauge_min = sensor_gauge::value(tile.sensor_gauge_min, tile.sensor_gauge_decimals);
   float gauge_max = sensor_gauge::value(tile.sensor_gauge_max, tile.sensor_gauge_decimals);
@@ -455,14 +465,21 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
   // (sensor_graph_box): the day's history from the Bridge, the line rounded
   // but cut flush at both ends by the chart's own bounds.
   lv_obj_t* chart = nullptr;
+  lv_obj_t* graph_frame = nullptr;
   lv_chart_series_t* series = nullptr;
   lv_obj_t* v = nullptr;
+  const lv_area_t full_body_box = (graph_enabled || look_enabled) ? sensor_graph_box(tile) : lv_area_t{};
+  // Combined mode (kLevelUpGraph): vertical level bar and 24h history graph
+  // share the full body box width, with the graph rendered cleanly on top.
+  const lv_area_t& graph_box = full_body_box;
+  const lv_area_t& look_box = full_body_box;
   if (graph_enabled) {
-    const lv_area_t box = sensor_graph_box(tile);
+    const lv_area_t& box = graph_box;
     // The frame: a resting surface (the area's color, see
     // sensor_graph_area_cb) with the Switch bar's radius that never fills
     // itself; the graph's masks take its bottom corners, the top stays open.
     lv_obj_t* frame = lv_obj_create(card);
+    graph_frame = frame;
     if (frame) {
       tile_icon_disc::mark_surface(frame);
       lv_obj_set_style_bg_opa(frame, LV_OPA_TRANSP, LV_PART_MAIN);
@@ -494,9 +511,10 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
       lv_obj_set_style_border_width(chart, 0, LV_PART_MAIN);
       lv_obj_set_style_shadow_width(chart, 0, LV_PART_MAIN);
       lv_obj_set_style_radius(chart, 0, LV_PART_MAIN);
-      // Room above the day's maximum and below its minimum for the line.
+      // Room above the day's maximum and below its minimum for the line;
+      // combined bar+graph uses 0 vertical padding so the Y-axis matches the bar 1:1.
       lv_obj_set_style_pad_hor(chart, 0, LV_PART_MAIN);
-      lv_obj_set_style_pad_ver(chart, tile_layout::scale(8), LV_PART_MAIN);
+      lv_obj_set_style_pad_ver(chart, combined_bar_graph ? 0 : tile_layout::scale(8), LV_PART_MAIN);
 
       series = lv_chart_add_series(chart, lv_color_hex(ui_theme::icon()), LV_CHART_AXIS_PRIMARY_Y);
       // The line is one of the graph's pictures (sensor_graph_area_cb).
@@ -507,6 +525,7 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
       lv_chart_set_all_value(chart, series, LV_CHART_POINT_NONE);
       auto* area = new SensorGraphArea();
       area->icon = icon_lbl;
+      area->overlay_on_bar = combined_bar_graph;
       if (tile.icon_colors.length()) {
         uint32_t fixed_rgb = 0;
         if (tile_icon_colors::resolve(tile.icon_colors.c_str(), "", nullptr, fixed_rgb)) {
@@ -522,7 +541,7 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
     if (icon_lbl) {
       lv_obj_align(icon_lbl, LV_ALIGN_TOP_LEFT, tile_layout::scale_480(-8), tile_layout::scale_480(-8));
     }
-    const tile_header::Header header = tile_header::create(card, tile, false, box.y1);
+    const tile_header::Header header = tile_header::create(card, tile, false, full_body_box.y1);
     title_label = header.title;
     v = header.state;
   }
@@ -534,34 +553,39 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
   // arc's inside).
   lv_obj_t* look = nullptr;
   if (look_enabled) {
-    const lv_area_t box = sensor_graph_box(tile);
+    const lv_area_t& box = look_box;
     look = sensor_look_view::create(card, tile, icon_lbl, box, gauge_min, gauge_max);
-    if (sensor_look::value_inside(display_mode)) {
-      if (tile.title.length()) title_label = tile_header::corner_title(card, tile, tile.title.c_str());
-      const lv_font_t* standard = tile.span_h > 1 ? tile_layout::content_font_24() : tile_layout::content_font_20();
-      const lv_font_t* font = tile_layout::value_font_for_choice(tile.sensor_value_font, standard);
-      v = lv_label_create(card);
-      if (v) {
-        const int card_w = tile_geometry::extent(tile.col, std::max(1.0f, tile.span_w), GRID_CELL_W, GRID_GAP);
-        set_label_style(v, lv_color_hex(ui_theme::text()), font);
-        lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
-        lv_obj_set_width(v, card_w);
-        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_text(v, "--");
-        lv_obj_clear_flag(v, LV_OBJ_FLAG_CLICKABLE);
-        // The lab places the value's em box (line height 1); the label's
-        // line is Inter's ascent plus descent, 1.211 em.
-        const int32_t line_h = lv_font_get_line_height(font);
-        const int32_t size = (line_h * 1000 + 605) / 1211;
-        // A chosen size keeps the standard size's centre (sensor_look::value_top).
-        const int32_t standard_size = (lv_font_get_line_height(standard) * 1000 + 605) / 1211;
-        const int32_t top = look ? sensor_look_view::value_top(look, size, standard_size) : 0;
-        lv_obj_set_pos(v, -lv_obj_get_style_pad_left(card, LV_PART_MAIN), top - (line_h - size) / 2);
+    if (combined_bar_graph && graph_frame) {
+      lv_obj_move_foreground(graph_frame);
+    }
+    if (!graph_enabled) {
+      if (sensor_look::value_inside(display_mode)) {
+        if (tile.title.length()) title_label = tile_header::corner_title(card, tile, tile.title.c_str());
+        const lv_font_t* standard = tile.span_h > 1 ? tile_layout::content_font_24() : tile_layout::content_font_20();
+        const lv_font_t* font = tile_layout::value_font_for_choice(tile.sensor_value_font, standard);
+        v = lv_label_create(card);
+        if (v) {
+          const int card_w = tile_geometry::extent(tile.col, std::max(1.0f, tile.span_w), GRID_CELL_W, GRID_GAP);
+          set_label_style(v, lv_color_hex(ui_theme::text()), font);
+          lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+          lv_obj_set_width(v, card_w);
+          lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_CENTER, 0);
+          lv_label_set_text(v, "--");
+          lv_obj_clear_flag(v, LV_OBJ_FLAG_CLICKABLE);
+          // The lab places the value's em box (line height 1); the label's
+          // line is Inter's ascent plus descent, 1.211 em.
+          const int32_t line_h = lv_font_get_line_height(font);
+          const int32_t size = (line_h * 1000 + 605) / 1211;
+          // A chosen size keeps the standard size's centre (sensor_look::value_top).
+          const int32_t standard_size = (lv_font_get_line_height(standard) * 1000 + 605) / 1211;
+          const int32_t top = look ? sensor_look_view::value_top(look, size, standard_size) : 0;
+          lv_obj_set_pos(v, -lv_obj_get_style_pad_left(card, LV_PART_MAIN), top - (line_h - size) / 2);
+        }
+      } else {
+        const tile_header::Header header = tile_header::create(card, tile, false, full_body_box.y1);
+        title_label = header.title;
+        v = header.state;
       }
-    } else {
-      const tile_header::Header header = tile_header::create(card, tile, false, box.y1);
-      title_label = header.title;
-      v = header.state;
     }
   }
 
@@ -640,7 +664,8 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
       tile.sensor_decimals,
       tileBgColorOrDefault(tile, tileDefaultBgColor()),
       tileTypeIsEditableValue(tile.type),
-      tile.icon_colors
+      tile.icon_colors,
+      tile.type == TILE_SENSOR ? tile.flow_entities : String()
     };
 
     // Never (#158): no popup on a tap or a long press; the data stays for the

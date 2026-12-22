@@ -544,6 +544,8 @@ function maybeFillTitleFromSwitch(tab) {
     if (popupModeEl) {
       popupModeEl.value = (data.popup_open_mode !== undefined) ? String(data.popup_open_mode) : '1';
     }
+    const popupOnlyEl = document.getElementById(prefix + '_switch_popup_only');
+    if (popupOnlyEl) popupOnlyEl.checked = Number(data.sensor_display_mode) === 1;
     syncSwitchChoices(tab);
     maybeFillTitleFromSwitch(tab);
   }
@@ -557,6 +559,7 @@ function maybeFillTitleFromSwitch(tab) {
     formData.append('bar_orientation', document.getElementById(prefix + '_switch_orientation')?.value === '1' ? '1' : '0');
     formData.append('sensor_value_font', switchValueFont(document.getElementById(prefix + '_switch_value_font')?.value));
     formData.append('popup_open_mode', document.getElementById(prefix + '_switch_popup_open_mode')?.value || '1');
+    formData.append('switch_popup_only', document.getElementById(prefix + '_switch_popup_only')?.checked ? '1' : '0');
   }
 
   function resetSwitchFields(tab) {
@@ -572,5 +575,7 @@ function maybeFillTitleFromSwitch(tab) {
     if (fontEl) fontEl.value = '0';
     const popupModeEl = document.getElementById(prefix + '_switch_popup_open_mode');
     if (popupModeEl) popupModeEl.value = '1';
+    const popupOnlyEl = document.getElementById(prefix + '_switch_popup_only');
+    if (popupOnlyEl) popupOnlyEl.checked = false;
     syncSwitchChoices(tab);
   }

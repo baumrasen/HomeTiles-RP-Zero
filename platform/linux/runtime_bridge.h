@@ -23,7 +23,10 @@ void resetTileWidgetSlots(const TileGridConfig* active_grid);
 void applySensorStateUpdate(const std::string& entity_id, const std::string& payload);
 void applyEditableControlUpdate(const std::string& entity_id, const std::string& payload);
 void applyWeatherStateUpdate(const std::string& entity_id, const std::string& payload);
+void refreshSimpleWeatherEnrichment();
 void applyHistoryResponse(const std::string& payload);
+void applyEnergyResponse(const std::string& payload);
+void serviceLinuxEnergyPeriodic();
 
 // Re-apply cached sensor, weather, control, and 24h history values after a grid rebuild.
 void refreshActiveTilesFromCache();
@@ -49,6 +52,7 @@ struct WebAdminRuntimeHooks {
   std::function<void(uint16_t folder_id)> on_folder_switch;
   std::function<void()> on_mqtt_reconfigure;
   std::function<void()> on_restart;
+  std::function<void(uint8_t tab)> on_status_menu_open;
   BridgeWorker* bridge = nullptr;
   LinkPairingManager* pairing = nullptr;
 };

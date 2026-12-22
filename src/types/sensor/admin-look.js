@@ -11,7 +11,7 @@
 
   function isSensorLookMode(mode) {
     const m = Number(mode);
-    return m >= 3 && m <= 14;
+    return m >= 3 && m <= 15;
   }
 
   function sensorLookValueInside(mode) {
@@ -278,7 +278,7 @@
     const value = sensorLookShownValue(el);
     const fraction = Number.isFinite(value) ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
     // A color bar colors every place of stripes, arcs and rings.
-    const bar = mode >= 5 ? sensorLookBar(el.dataset.lookRecord) : null;
+    const bar = (mode >= 5 && mode <= 14) ? sensorLookBar(el.dataset.lookRecord) : null;
     const tones = typeof el.sensorLookTones === 'function' ? el.sensorLookTones : null;
     const colorOf = (lit, place) => {
       if (bar && tones && typeof iconColorBarColor === 'function') {
@@ -290,6 +290,25 @@
     };
     let body = '';
     if (mode === 3 || mode === 4) body = sensorLookLevel(box, end, fraction, mode === 4, colorOf);
+    else if (mode === 15) {
+      const gClip = 'slg' + (++sensorLookClipSeq);
+      const base = Number.isFinite(value) ? fraction : 0.6;
+      const deltas = [-0.08, -0.05, -0.03, -0.06, -0.02, 0.03, 0.01, -0.01, 0];
+      const pts = deltas.map(d => Math.max(0.02, Math.min(0.98, base + d)));
+      const linePts = pts.map((p, i) => {
+        const px = (box.w * i) / (pts.length - 1);
+        const py = box.h * (1 - p);
+        return `${sensorLookNum(px)},${sensorLookNum(py)}`;
+      });
+      const areaD = `M 0 ${sensorLookNum(box.h)} L ${linePts.join(' L ')} L ${sensorLookNum(box.w)} ${sensorLookNum(box.h)} Z`;
+      const lineD = `M ${linePts.join(' L ')}`;
+      body = sensorLookLevel(box, end, fraction, true, colorOf) +
+        `<defs><clipPath id="${gClip}"><rect x="0" y="0" width="${sensorLookNum(box.w)}" height="${sensorLookNum(box.h)}" rx="${sensorLookNum(box.r)}"/></clipPath></defs>` +
+        `<g clip-path="url(#${gClip})">` +
+          `<path d="${areaD}" fill="#FFFFFF" fill-opacity="0.16"/>` +
+          `<path d="${lineD}" fill="none" stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</g>`;
+    }
     else if (mode === 5 || mode === 6) body = sensorLookStripes(box, m, fraction, mode === 6, colorOf);
     const arc = sensorLookArc(mode, box, m);
     const closed = mode >= 11;

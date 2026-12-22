@@ -6,9 +6,13 @@
 // lvgl.h no longer exports lv_image_cache_drop() (tile_renderer.cpp).
 #include <misc/cache/instance/lv_image_cache.h>
 #include <math.h>
+#include <ctime>
 #include <new>
 #include <stdlib.h>
+#include <string>
 #include <string.h>
+#include <unordered_map>
+#include <vector>
 
 #include "src/core/config/config_manager.h"
 #include "src/core/i18n/i18n.h"
@@ -93,6 +97,15 @@ struct FlowTileState {
   String entities[kRoleCount];
   bool grid_invert = false;
   bool battery_invert = false;
+  bool extended = false;
+  lv_obj_t* pv_secondary_label = nullptr;
+  lv_obj_t* grid_export_label = nullptr;
+  lv_obj_t* daily_val[4] = {};
+  lv_obj_t* daily_prev[4] = {};
+  float home_share_grid = 1.0f;
+  float home_share_pv = 0.0f;
+  float home_share_bat = 0.0f;
+  int ext_border_w = 4;
   uint32_t card_color = 0;
   uint32_t idle_color = 0;
   int line_width = 4;
@@ -118,6 +131,111 @@ struct FlowTileState {
 
 FlowTileState* g_tiles[kMaxFlowTiles] = {};
 lv_display_t* g_motion_display = nullptr;
+std::unordered_map<std::string, std::vector<float>> g_daily_histories;
+
+struct DailySummary {
+  bool has_today = false;
+  float today_kwh = 0.0f;
+  bool has_yesterday = false;
+  float yesterday_kwh = 0.0f;
+};
+
+float kwh_scale_for_entity(const String& entity) {
+  String u = haBridgeConfig.findSensorUnit(entity);
+  u.trim();
+  u.toLowerCase();
+  if (u == "wh") return 0.001f;
+  if (u == "mwh") return 1000.0f;
+  return 1.0f;
+}
+
+DailySummary compute_daily_summary(const String& entity, bool has_live, float live_raw) {
+  DailySummary out;
+  if (!entity.length()) return out;
+  const float scale = kwh_scale_for_entity(entity);
+  auto it = g_daily_histories.find(std::string(entity.c_str()));
+  if (it != g_daily_histories.end() && it->second.size() >= 2) {
+    const std::vector<float>& vals = it->second;
+    const size_t n = vals.size();
+    const std::time_t now = std::time(nullptr);
+    std::tm now_tm{};
+    localtime_r(&now, &now_tm);
+    std::tm mid_tm = now_tm;
+    mid_tm.tm_hour = 0;
+    mid_tm.tm_min = 0;
+    mid_tm.tm_sec = 0;
+    const std::time_t mid_t = std::mktime(&mid_tm);
+    const double secs_since_mid = std::difftime(now, mid_t);
+    const int pts_today = static_cast<int>(secs_since_mid / 300.0);
+    int mid_idx = static_cast<int>(n) - 1 - pts_today;
+    if (mid_idx < 0) mid_idx = 0;
+    if (mid_idx >= static_cast<int>(n)) mid_idx = static_cast<int>(n) - 1;
+
+    // Scan a +/-20 min window around local midnight for a utility_meter reset drop.
+    const int win_start = std::max(1, mid_idx - 4);
+    const int win_end = std::min(static_cast<int>(n) - 1, mid_idx + 4);
+    bool found_reset = false;
+    float reset_before = 0.0f;
+    for (int i = win_start; i <= win_end; ++i) {
+      if (!std::isfinite(vals[i])) continue;
+      // Find nearest previous finite value within a few buckets.
+      int prev_i = i - 1;
+      while (prev_i >= 0 && prev_i >= i - 4 && !std::isfinite(vals[prev_i])) --prev_i;
+      if (prev_i >= 0 && std::isfinite(vals[prev_i])) {
+        if (vals[prev_i] > vals[i] + 0.05f && vals[i] < vals[prev_i] * 0.5f) {
+          found_reset = true;
+          reset_before = vals[prev_i];
+          break;
+        }
+      }
+    }
+
+    bool has_after = false;
+    float after_mid = 0.0f;
+    for (int i = mid_idx; i < static_cast<int>(n); ++i) {
+      if (std::isfinite(vals[i])) {
+        after_mid = vals[i];
+        has_after = true;
+        break;
+      }
+    }
+    bool has_last = has_live;
+    float last_val = live_raw;
+    if (!has_last) {
+      for (int i = static_cast<int>(n) - 1; i >= mid_idx; --i) {
+        if (std::isfinite(vals[i])) {
+          last_val = vals[i];
+          has_last = true;
+          break;
+        }
+      }
+    }
+
+    const bool is_daily_reset = found_reset || (has_after && after_mid < 0.15f && (!has_last || last_val < 500.0f));
+    if (is_daily_reset) {
+      if (has_last) {
+        out.has_today = true;
+        out.today_kwh = fmaxf(0.0f, last_val) * scale;
+      }
+      if (found_reset) {
+        out.has_yesterday = true;
+        out.yesterday_kwh = fmaxf(0.0f, reset_before) * scale;
+      }
+      return out;
+    }
+    // Cumulative lifetime meter: compute today's delta since local midnight.
+    if (has_last && has_after) {
+      out.has_today = true;
+      out.today_kwh = fmaxf(0.0f, last_val - after_mid) * scale;
+      return out;
+    }
+  }
+  if (has_live) {
+    out.has_today = true;
+    out.today_kwh = fmaxf(0.0f, live_raw) * scale;
+  }
+  return out;
+}
 
 // What the dots cost (one log line per kMotionLogMs while they move): the
 // frames that moved one, their dirty areas and render time, the steps' own
@@ -1074,13 +1192,134 @@ void refresh(FlowTileState& st) {
   st.dirty = false;
   const ui_theme::SurfaceScope surface = tile_surface::scope(st.card);
   Inputs in;
-  in.has_pv = cached_watts(st.entities[kRolePv], in.pv);
+  float pv_primary = 0.0f;
+  const bool has_pv_primary = cached_watts(st.entities[kRolePv], pv_primary);
+  float pv_sec = 0.0f;
+  const bool has_pv_sec = st.extended && st.entities[kRolePvSecondary].length() > 0 &&
+                          cached_watts(st.entities[kRolePvSecondary], pv_sec);
+  in.has_pv = has_pv_primary || has_pv_sec;
+  in.pv = (has_pv_primary ? positive(pv_primary) : 0.0f) +
+          (has_pv_sec ? positive(pv_sec) : 0.0f);
   in.has_grid = cached_watts(st.entities[kRoleGrid], in.grid);
+  in.has_grid_export = st.entities[kRoleGridExport].length() > 0 &&
+                       cached_watts(st.entities[kRoleGridExport], in.grid_export);
   in.has_battery = cached_watts(st.entities[kRoleBattery], in.battery);
   in.has_home = cached_watts(st.entities[kRoleHome], in.home);
   if (st.grid_invert) in.grid = -in.grid;
   if (st.battery_invert) in.battery = -in.battery;
   const Flows flows = compute(in);
+
+  if (st.extended) {
+    auto fmt_power = [](bool known, float watts, const char* prefix) -> String {
+      if (!known) return String(prefix) + "--";
+      const char* lang = configManager.getConfig().language;
+      const float a = fabsf(watts);
+      if (a >= 999950.0f) return String(prefix) + i18n::format_number(lang, a / 1e6f, 1) + " MW";
+      if (a >= 999.5f) return String(prefix) + i18n::format_number(lang, a / 1000.0f, 1) + " kW";
+      return String(prefix) + i18n::format_number(lang, a, 0) + " W";
+    };
+    if (st.pv_secondary_label) {
+      set_text(st.pv_secondary_label, fmt_power(has_pv_sec, pv_sec, ""));
+    }
+    set_text(st.node[kNodePv].value, fmt_power(has_pv_primary, pv_primary, ""));
+    if (st.grid_export_label) {
+      set_text(st.grid_export_label, fmt_power(in.has_grid_export, in.grid_export, "< "));
+      set_text(st.node[kNodeGrid].value, fmt_power(in.has_grid, in.grid >= 0.0f ? in.grid : 0.0f, "> "));
+    } else if (st.node[kNodeGrid].value) {
+      const bool exporting = in.has_grid && in.grid <= -kIdleWatts;
+      set_text(st.node[kNodeGrid].value,
+               fmt_power(in.has_grid, in.grid, exporting ? "< " : "> "));
+      lv_obj_set_style_text_color(
+          st.node[kNodeGrid].value,
+          lv_color_hex(exporting ? kGridReturnColor : kGridColor), 0);
+      if (st.node[kNodeGrid].ring) {
+        lv_obj_set_style_border_color(
+            st.node[kNodeGrid].ring,
+            lv_color_hex(exporting ? kGridReturnColor : kGridColor), 0);
+      }
+    }
+    const bool home_known = st.entities[kRoleHome].length() ? in.has_home : flows.home_known;
+    set_text(st.node[kNodeHome].value, fmt_power(home_known, flows.home, ""));
+    if (st.node[kNodeBattery].value) {
+      set_text(st.node[kNodeBattery].value, fmt_power(in.has_battery, in.battery, ""));
+    }
+    // Update optional daily & yesterday kWh corner summaries.
+    static const uint8_t kDailyRoles[4] = {kRoleDailyPv, kRoleDailyExport, kRoleDailyImport, kRoleDailyHome};
+    const char* lang = configManager.getConfig().language;
+    for (int d = 0; d < 4; ++d) {
+      if (!st.daily_val[d]) continue;
+      float raw = 0.0f;
+      const bool has_live = cached_number(st.entities[kDailyRoles[d]], raw);
+      const DailySummary sum = compute_daily_summary(st.entities[kDailyRoles[d]], has_live, raw);
+      set_text(st.daily_val[d],
+               sum.has_today ? (i18n::format_number(lang, sum.today_kwh, 1) + " kWh") : String("--"));
+      if (st.daily_prev[d]) {
+        if (sum.has_yesterday) {
+          set_text(st.daily_prev[d], i18n::format_number(lang, sum.yesterday_kwh, 1) + " kWh");
+          lv_obj_remove_flag(st.daily_prev[d], LV_OBJ_FLAG_HIDDEN);
+        } else {
+          lv_obj_add_flag(st.daily_prev[d], LV_OBJ_FLAG_HIDDEN);
+        }
+      }
+    }
+    float charge = 0.0f;
+    const bool has_charge = cached_number(st.entities[kRoleBatteryCharge], charge);
+    if (st.charge) {
+      set_text(st.charge, has_charge ? (i18n::format_number(configManager.getConfig().language, charge, 0) + "%")
+                                     : String("--"));
+    }
+    if (st.node[kNodeBattery].ring) {
+      const bool charging = in.has_battery && -in.battery >= kIdleWatts;
+      lv_obj_set_style_border_color(st.node[kNodeBattery].ring,
+                                    lv_color_hex(charging ? kBatteryColor : kBatteryOutColor), 0);
+      const String& battery_icon_entity =
+          st.entities[kRoleBatteryCharge].length() ? st.entities[kRoleBatteryCharge] : st.entities[kRoleBattery];
+      set_icon(st.node[kNodeBattery].icon,
+               charging ? charging_icon(has_charge, charge) : haBridgeConfig.findEntityIcon(battery_icon_entity),
+               charging ? "battery-charging" : "battery");
+    }
+    // Proportional home ring shares (grid blue, PV orange, battery teal).
+    const float pv_h = flows.watts[kLinePvHome];
+    const float gr_h = flows.watts[kLineGridHome];
+    const float ba_h = flows.watts[kLineBatteryHome];
+    const float tot_h = pv_h + gr_h + ba_h;
+    float ng = 1.0f, np = 0.0f, nb = 0.0f;
+    if (tot_h >= kIdleWatts) {
+      ng = gr_h / tot_h;
+      np = pv_h / tot_h;
+      nb = ba_h / tot_h;
+    }
+    if (fabsf(ng - st.home_share_grid) > 0.005f || fabsf(np - st.home_share_pv) > 0.005f ||
+        fabsf(nb - st.home_share_bat) > 0.005f) {
+      st.home_share_grid = ng;
+      st.home_share_pv = np;
+      st.home_share_bat = nb;
+      if (st.node[kNodeHome].ring) lv_obj_invalidate(st.node[kNodeHome].ring);
+    }
+
+    const float strongest = strongest_flow(flows);
+    for (uint8_t line = 0; line < kLineCount; ++line) {
+      const bool live = st.line_shown[line] && flows.watts[line] > 0.0f;
+      uint32_t color = st.idle_color;
+      if (live) {
+        if (line == kLinePvGrid) color = kGridReturnColor;
+        else if (line == kLinePvHome || line == kLinePvBattery) color = kSolarColor;
+        else if (line == kLineGridHome) color = kGridColor;
+        else color = node_color(line_source(static_cast<Line>(line), flows), in);
+      }
+      const bool reverse = line == kLineBatteryGrid && flows.grid_to_battery;
+      const bool changed = live != st.line_live[line] || color != st.line_color[line] || reverse != st.reverse[line];
+      if (changed && live && (!st.line_live[line] || reverse != st.reverse[line])) st.phase[line] = 0.0f;
+      st.line_live[line] = live;
+      st.line_color[line] = color;
+      st.reverse[line] = reverse;
+      st.step[line] = dot_speed(flows.watts[line], strongest);
+      if (live) st.dot[line] = dot_point(st, line);
+      if (changed && st.line_shown[line]) invalidate_line(st, line);
+    }
+    if (any_live(st)) wake_motion(st.card);
+    return;
+  }
 
   show_power(st.node[kNodePv].value, st.node[kNodePv].unit, in.has_pv, in.pv);
   show_power(st.node[kNodeGrid].value, st.node[kNodeGrid].unit, in.has_grid, in.grid);
@@ -1308,6 +1547,156 @@ void place_value(lv_obj_t* label, int x, int width, float centre_y, lv_text_alig
   lv_obj_set_pos(label, x - pad_left, round_px(centre_y) - height / 2 - pad_top);
 }
 
+// Proportional multi-color arc border for the Extended Home ring (blue grid,
+// orange PV, teal battery), matching HA power-flow-card-plus.
+void home_ring_draw_cb(lv_event_t* e) {
+  FlowTileState* st = static_cast<FlowTileState*>(lv_event_get_user_data(e));
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_obj_t* obj = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+  if (!st || !layer || !obj) return;
+  lv_area_t coords;
+  lv_obj_get_coords(obj, &coords);
+  const int32_t w = lv_area_get_width(&coords);
+  const int32_t h = lv_area_get_height(&coords);
+  const int32_t r = LV_MIN(w, h) / 2;
+  if (r <= 2) return;
+
+  lv_draw_arc_dsc_t dsc;
+  lv_draw_arc_dsc_init(&dsc);
+  dsc.center.x = coords.x1 + w / 2;
+  dsc.center.y = coords.y1 + h / 2;
+  dsc.radius = static_cast<uint16_t>(r);
+  dsc.width = static_cast<int32_t>(st->ext_border_w);
+  dsc.opa = LV_OPA_COVER;
+  dsc.rounded = 0;
+
+  // Draw full base ring in blue (grid), then overlay PV (orange) and battery (teal)
+  // slices centered around 0 deg (right side) just like HA's Home ring.
+  dsc.color = lv_color_hex(kGridColor);
+  dsc.start_angle = 0;
+  dsc.end_angle = 360;
+  lv_draw_arc(layer, &dsc);
+
+  const float pv_deg = st->home_share_pv * 360.0f;
+  const float bat_deg = st->home_share_bat * 360.0f;
+  if (pv_deg >= 1.5f) {
+    dsc.color = lv_color_hex(kSolarColor);
+    const float start = 360.0f - pv_deg * 0.5f;
+    const float end = pv_deg * 0.5f;
+    if (pv_deg >= 359.0f) {
+      dsc.start_angle = 0;
+      dsc.end_angle = 360;
+    } else {
+      dsc.start_angle = start;
+      dsc.end_angle = end;
+    }
+    lv_draw_arc(layer, &dsc);
+  }
+  if (bat_deg >= 1.5f) {
+    dsc.color = lv_color_hex(kBatteryOutColor);
+    dsc.start_angle = pv_deg * 0.5f;
+    dsc.end_angle = pv_deg * 0.5f + bat_deg;
+    lv_draw_arc(layer, &dsc);
+  }
+}
+
+Layout extended_layout(float width, float height, bool has_battery, float top) {
+  Layout l;
+  l.width = width;
+  l.height = height;
+  const float lbl_h = static_cast<float>(tile_layout::scale(24));
+  const float edge_x = static_cast<float>(tile_layout::scale(22));
+  const float avail_h = fmaxf(80.0f, height - top - lbl_h * 2.0f - static_cast<float>(tile_layout::scale(12)));
+  float R = has_battery
+                ? fminf(avail_h * 0.19f, (width - edge_x * 2.0f) * 0.145f)
+                : fminf(avail_h * 0.275f, (width - edge_x * 2.0f) * 0.155f);
+  const float min_r = static_cast<float>(tile_layout::scale(has_battery ? 28 : 36));
+  const float max_r = static_cast<float>(tile_layout::scale(has_battery ? 62 : 82));
+  if (R < min_r) R = min_r;
+  if (R > max_r) R = max_r;
+  l.ring = R;
+  l.disc = R;
+
+  const float ox = width * 0.5f;
+  const float pv_y = top + lbl_h + R + static_cast<float>(tile_layout::scale(4));
+  const float bot_y = height - lbl_h - R - static_cast<float>(tile_layout::scale(6));
+  const float side_y = has_battery ? (pv_y + bot_y) * 0.5f : bot_y;
+  l.node[kNodePv] = {ox, pv_y};
+  l.node[kNodeGrid] = {edge_x + R, side_y};
+  l.node[kNodeHome] = {width - edge_x - R, side_y};
+  l.node[kNodeBattery] = {ox, bot_y};
+
+  auto add_pt = [](Polyline& line, float x, float y) {
+    if (line.count >= kMaxLinePoints) return;
+    if (line.count > 0) {
+      const float dx = x - line.p[line.count - 1].x;
+      const float dy = y - line.p[line.count - 1].y;
+      line.along[line.count] = line.along[line.count - 1] + sqrtf(dx * dx + dy * dy);
+    } else {
+      line.along[0] = 0.0f;
+    }
+    line.p[line.count++] = {x, y};
+  };
+
+  auto make_curve = [&](Point from, Point to, float dir, float lane_y, float stem_dx) {
+    Polyline line;
+    const float sx = from.x + dir * stem_dx;
+    const float dy0 = sqrtf(fmaxf(0.0f, R * R - stem_dx * stem_dx));
+    const float sy = from.y + (lane_y >= from.y ? dy0 : -dy0);
+    const float dy1 = lane_y - to.y;
+    const float dx1 = sqrtf(fmaxf(0.0f, R * R - dy1 * dy1));
+    const float ex = to.x - dir * dx1;
+    const float sign = lane_y >= sy ? 1.0f : -1.0f;
+    const float rad = fminf(fabsf(lane_y - sy), fabsf(ex - sx)) * 0.85f;
+    const float cx = sx + dir * rad;
+    const float cy = lane_y - sign * rad;
+    add_pt(line, sx, sy);
+    if (fabsf(cy - sy) > 0.5f) add_pt(line, sx, cy);
+    line.bend_first = line.count > 0 ? static_cast<uint8_t>(line.count - 1) : 0;
+    if (rad > 1.0f) {
+      const float from_a = dir > 0.0f ? 180.0f : 0.0f;
+      const float to_a = sign > 0.0f ? 90.0f : (dir > 0.0f ? 270.0f : -90.0f);
+      line.bend.present = true;
+      line.bend.cx = round_px(cx);
+      line.bend.cy = round_px(cy);
+      line.bend.radius = round_px(rad);
+      const int sa = round_px(from_a < to_a ? from_a : to_a);
+      const int ea = round_px(from_a < to_a ? to_a : from_a);
+      line.bend.start_angle = sa < 0 ? sa + 360 : sa;
+      line.bend.end_angle = sa < 0 ? ea + 360 : ea;
+      for (int i = 1; i <= kBendSegments; ++i) {
+        const float deg = from_a + (to_a - from_a) * static_cast<float>(i) / static_cast<float>(kBendSegments);
+        const float a = deg * 3.14159265f / 180.0f;
+        add_pt(line, cx + rad * cosf(a), cy + rad * sinf(a));
+      }
+    }
+    line.bend_last = line.count > 0 ? static_cast<uint8_t>(line.count - 1) : 0;
+    if (fabsf(ex - cx) > 0.5f) add_pt(line, ex, lane_y);
+    return line;
+  };
+
+  // Grid -> Home horizontal line slightly below center (matching HA card)
+  const float gh_dy = R * 0.24f;
+  const float gh_dx = sqrtf(fmaxf(0.0f, R * R - gh_dy * gh_dy));
+  add_pt(l.line[kLineGridHome], l.node[kNodeGrid].x + gh_dx, side_y + gh_dy);
+  add_pt(l.line[kLineGridHome], l.node[kNodeHome].x - gh_dx, side_y + gh_dy);
+
+  // PV -> Battery straight vertical line
+  add_pt(l.line[kLinePvBattery], ox, pv_y + R);
+  add_pt(l.line[kLinePvBattery], ox, bot_y - R);
+
+  // PV -> Home (right) and PV -> Grid (left) curves entering above Grid->Home
+  const float stem = R * 0.24f;
+  const float upper_lane = side_y - R * 0.14f;
+  l.line[kLinePvHome] = make_curve(l.node[kNodePv], l.node[kNodeHome], 1.0f, upper_lane, stem);
+  l.line[kLinePvGrid] = make_curve(l.node[kNodePv], l.node[kNodeGrid], -1.0f, upper_lane, stem);
+
+  const float lower_lane = side_y + R * 0.42f;
+  l.line[kLineBatteryHome] = make_curve(l.node[kNodeBattery], l.node[kNodeHome], 1.0f, lower_lane, stem);
+  l.line[kLineBatteryGrid] = make_curve(l.node[kNodeBattery], l.node[kNodeGrid], -1.0f, lower_lane, stem);
+  return l;
+}
+
 }  // namespace
 
 lv_obj_t* render_power_flow_tile(lv_obj_t* parent, int col, int row, const Tile& tile, uint8_t index,
@@ -1343,24 +1732,31 @@ lv_obj_t* render_power_flow_tile(lv_obj_t* parent, int col, int row, const Tile&
   for (uint8_t role = 0; role < kRoleCount; ++role) st->entities[role] = flowEntityAt(tile.flow_entities, role);
   st->grid_invert = powerFlowOption(tile, kFlowGridInvertBit);
   st->battery_invert = powerFlowOption(tile, kFlowBatteryInvertBit);
+  st->extended = powerFlowOption(tile, kFlowExtendedBit);
   const bool on_card = !powerFlowOption(tile, kFlowNoCardBit);
   st->card_color = card_color;
   st->idle_color = !ui_theme::light() ? kIdleDark : on_card ? kIdleLightCard : kIdleLightScreen;
-  st->line_width = line_width();
-  st->dot_radius = dot_radius();
+  st->line_width = st->extended ? std::max(2, tile_layout::scale(3)) : line_width();
+  st->dot_radius = st->extended ? std::max(4, tile_layout::scale(6)) : dot_radius();
+  st->ext_border_w = std::max(3, tile_layout::scale(4));
   lv_obj_add_event_cb(card, card_delete_cb, LV_EVENT_DELETE, st);
 
   // The tile's size as the grid places it (whole and half cells alike).
   const float width = tile_geometry::extent(tile.col, tile.span_w, GRID_CELL_W, GRID_GAP);
   const float height = tile_geometry::extent(tile.row, tile.span_h, GRID_CELL_H, GRID_GAP);
   const Metrics metrics = device_metrics();
-  st->layout = layout(width, height, metrics, powerFlowOption(tile, kFlowHeaderBit) ? header_top(metrics) : 0.0f);
+  const bool has_pv = st->entities[kRolePv].length() > 0;
+  const bool has_grid = st->entities[kRoleGrid].length() > 0 || st->entities[kRoleGridExport].length() > 0;
+  const bool has_battery = st->entities[kRoleBattery].length() || st->entities[kRoleBatteryCharge].length();
+  if (st->extended) {
+    const float ext_top = powerFlowOption(tile, kFlowHeaderBit) ? static_cast<float>(tile_layout::scale(40)) : static_cast<float>(tile_layout::scale(8));
+    st->layout = extended_layout(width, height, has_battery, ext_top);
+  } else {
+    st->layout = layout(width, height, metrics, powerFlowOption(tile, kFlowHeaderBit) ? header_top(metrics) : 0.0f);
+  }
   const int pad_left = lv_obj_get_style_pad_left(card, LV_PART_MAIN);
   const int pad_top = lv_obj_get_style_pad_top(card, LV_PART_MAIN);
 
-  const bool has_pv = st->entities[kRolePv].length() > 0;
-  const bool has_grid = st->entities[kRoleGrid].length() > 0;
-  const bool has_battery = st->entities[kRoleBattery].length() || st->entities[kRoleBatteryCharge].length();
   // Lines to a node without an entity are left out (like Home Assistant).
   st->line_shown[kLineGridHome] = has_grid;
   st->line_shown[kLinePvBattery] = has_pv && has_battery;
@@ -1399,8 +1795,203 @@ lv_obj_t* render_power_flow_tile(lv_obj_t* parent, int col, int row, const Tile&
   // (user 2026-10-26).
   const bool has_home = has_pv || has_grid || has_battery || st->entities[kRoleHome].length() > 0;
   const bool node_shown[kNodeCount] = {has_pv, has_grid, has_home, has_battery};
-  const lv_font_t* font = value_font();
+  const lv_font_t* font = tile_layout::value_font_for_choice(tile.sensor_value_font, value_font());
   const Layout& l = st->layout;
+  if (st->extended) {
+    using i18n::PowerFlowLabel;
+    const char* lang = configManager.getConfig().language;
+    const lv_font_t* ext_font = tile.sensor_value_font
+                                    ? tile_layout::value_font_for_choice(tile.sensor_value_font, value_font())
+                                    : &ui_font_20;
+    const lv_font_t* cap_font = &ui_font_16;
+    const int ring_d = round_px(2.0f * l.ring);
+    const int ring_r = ring_d / 2;
+    const int inner_w = std::max(24, ring_d - st->ext_border_w * 2 - tile_layout::scale(8));
+    const uint32_t muted_col = ui_theme::light() ? 0x6B7280 : 0x9CA3AF;
+
+    auto make_ext_ring = [&](uint8_t node, uint8_t role, uint32_t border_rgb, const char* caption, bool cap_above) {
+      NodeWidgets& w = st->node[node];
+      const Point c = l.node[node];
+      w.ring = lv_obj_create(card);
+      lv_obj_remove_style_all(w.ring);
+      lv_obj_remove_flag(w.ring, LV_OBJ_FLAG_SCROLLABLE);
+      lv_obj_set_size(w.ring, ring_d, ring_d);
+      lv_obj_set_pos(w.ring, round_px(c.x) - ring_r - pad_left, round_px(c.y) - ring_r - pad_top);
+      lv_obj_set_style_radius(w.ring, LV_RADIUS_CIRCLE, 0);
+      lv_obj_set_style_bg_opa(w.ring, LV_OPA_COVER, 0);
+      lv_obj_set_style_bg_color(w.ring, lv_color_hex(st->card_color), 0);
+      lv_obj_set_style_bg_color(w.ring, lv_color_hex(tone_color::pressed_card(st->card_color)), LV_STATE_PRESSED);
+      lv_obj_set_style_border_width(w.ring, st->ext_border_w, 0);
+      lv_obj_set_style_border_color(w.ring, lv_color_hex(border_rgb), 0);
+      lv_obj_set_style_border_opa(w.ring, node == kNodeHome ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+      tile_press::apply(w.ring);
+      w.color = border_rgb;
+      if (st->entities[role].length()) {
+        lv_obj_add_flag(w.ring, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_user_data(w.ring, reinterpret_cast<void*>(static_cast<uintptr_t>(role * 8 + node)));
+        lv_obj_add_event_cb(w.ring, node_click_cb, LV_EVENT_SHORT_CLICKED, st);
+      } else {
+        lv_obj_remove_flag(w.ring, LV_OBJ_FLAG_CLICKABLE);
+      }
+      if (node == kNodeHome) {
+        lv_obj_add_event_cb(w.ring, home_ring_draw_cb, LV_EVENT_DRAW_POST, st);
+      }
+
+      w.icon = lv_label_create(w.ring);
+      set_label_style(w.icon, lv_color_hex(ui_theme::text()), FONT_MDI_ICONS);
+      w.shown = true;
+
+      if (caption && *caption) {
+        lv_obj_t* cap = lv_label_create(card);
+        set_label_style(cap, lv_color_hex(muted_col), cap_font);
+        lv_label_set_text(cap, caption);
+        lv_obj_set_width(cap, ring_d + tile_layout::scale(24));
+        lv_obj_set_style_text_align(cap, LV_TEXT_ALIGN_CENTER, 0);
+        const int cap_h = lv_font_get_line_height(cap_font);
+        const int cap_y = cap_above ? (round_px(c.y) - ring_r - cap_h - tile_layout::scale(4))
+                                    : (round_px(c.y) + ring_r + tile_layout::scale(4));
+        lv_obj_set_pos(cap, round_px(c.x) - (ring_d + tile_layout::scale(24)) / 2 - pad_left, cap_y - pad_top);
+      }
+    };
+
+    auto make_inner_label = [&](lv_obj_t* parent_ring, uint32_t rgb, int y_off) -> lv_obj_t* {
+      lv_obj_t* lbl = lv_label_create(parent_ring);
+      set_label_style(lbl, lv_color_hex(rgb), ext_font);
+      lv_label_set_long_mode(lbl, LV_LABEL_LONG_CLIP);
+      lv_obj_set_width(lbl, inner_w);
+      lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+      lv_obj_align(lbl, LV_ALIGN_CENTER, 0, y_off);
+      lv_label_set_text(lbl, "--");
+      return lbl;
+    };
+
+    if (has_pv) {
+      make_ext_ring(kNodePv, kRolePv, kSolarColor, i18n::power_flow_label(lang, PowerFlowLabel::NodePv), true);
+      set_icon(st->node[kNodePv].icon, "", "solar-power");
+      if (st->entities[kRolePvSecondary].length()) {
+        st->pv_secondary_label = make_inner_label(st->node[kNodePv].ring, ui_theme::text(), -ring_r * 46 / 100);
+        make_value_tappable(*st, st->pv_secondary_label, kRolePvSecondary, kNodePv);
+        lv_obj_align(st->node[kNodePv].icon, LV_ALIGN_CENTER, 0, 0);
+        st->node[kNodePv].value = make_inner_label(st->node[kNodePv].ring, ui_theme::text(), ring_r * 46 / 100);
+      } else {
+        lv_obj_align(st->node[kNodePv].icon, LV_ALIGN_CENTER, 0, -ring_r * 22 / 100);
+        st->node[kNodePv].value = make_inner_label(st->node[kNodePv].ring, ui_theme::text(), ring_r * 34 / 100);
+      }
+    }
+    if (has_grid) {
+      make_ext_ring(kNodeGrid, kRoleGrid, kGridColor, i18n::power_flow_label(lang, PowerFlowLabel::NodeGrid), false);
+      set_icon(st->node[kNodeGrid].icon, "", "transmission-tower");
+      if (st->entities[kRoleGridExport].length()) {
+        lv_obj_align(st->node[kNodeGrid].icon, LV_ALIGN_CENTER, 0, -ring_r * 42 / 100);
+        st->grid_export_label = make_inner_label(st->node[kNodeGrid].ring, kGridReturnColor, ring_r * 8 / 100);
+        make_value_tappable(*st, st->grid_export_label, kRoleGridExport, kNodeGrid);
+        st->node[kNodeGrid].value = make_inner_label(st->node[kNodeGrid].ring, kGridColor, ring_r * 46 / 100);
+      } else {
+        lv_obj_align(st->node[kNodeGrid].icon, LV_ALIGN_CENTER, 0, -ring_r * 22 / 100);
+        st->node[kNodeGrid].value = make_inner_label(st->node[kNodeGrid].ring, kGridColor, ring_r * 34 / 100);
+      }
+    }
+    if (has_home) {
+      make_ext_ring(kNodeHome, kRoleHome, kGridColor, i18n::power_flow_label(lang, PowerFlowLabel::NodeHome), false);
+      set_icon(st->node[kNodeHome].icon, "", "home");
+      lv_obj_align(st->node[kNodeHome].icon, LV_ALIGN_CENTER, 0, -ring_r * 22 / 100);
+      st->node[kNodeHome].value = make_inner_label(st->node[kNodeHome].ring, ui_theme::text(), ring_r * 34 / 100);
+    }
+    if (has_battery) {
+      make_ext_ring(kNodeBattery, kRoleBattery, kBatteryOutColor,
+                    i18n::power_flow_label(lang, PowerFlowLabel::NodeBattery), false);
+      set_icon(st->node[kNodeBattery].icon, "", "battery");
+      if (st->entities[kRoleBatteryCharge].length()) {
+        lv_obj_align(st->node[kNodeBattery].icon, LV_ALIGN_CENTER, 0, -ring_r * 42 / 100);
+        st->node[kNodeBattery].value = make_inner_label(st->node[kNodeBattery].ring, ui_theme::text(), ring_r * 8 / 100);
+        st->charge = make_inner_label(st->node[kNodeBattery].ring, muted_col, ring_r * 46 / 100);
+        make_value_tappable(*st, st->charge, kRoleBatteryCharge, kNodeBattery);
+      } else {
+        lv_obj_align(st->node[kNodeBattery].icon, LV_ALIGN_CENTER, 0, -ring_r * 22 / 100);
+        st->node[kNodeBattery].value = make_inner_label(st->node[kNodeBattery].ring, ui_theme::text(), ring_r * 34 / 100);
+      }
+    }
+
+    if (powerFlowOption(tile, kFlowHeaderBit) && tile.title.length()) {
+      lv_obj_t* title = lv_label_create(card);
+      set_label_style(title, lv_color_hex(ui_theme::text()), tile_layout::header_title_font());
+      lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+      lv_obj_set_width(title, std::max(40, round_px(width) - tile_layout::scale(40)));
+      lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_LEFT, 0);
+      hometiles_title::tile(title, tile.title.c_str(), true);
+      lv_obj_set_pos(title, tile_layout::scale(20) - pad_left, tile_layout::scale(14) - pad_top);
+    }
+
+    // Optional daily & yesterday kWh totals in top-left (PV, Export) and top-right (Import, Home).
+    // Font size follows the tile's configurable value font (sensor_value_font).
+    const lv_font_t* daily_val_font = tile_layout::value_font_for_choice(tile.sensor_value_font, &ui_font_24);
+    const lv_font_t* daily_prev_font =
+        (tile.sensor_value_font == 4) ? &ui_font_24
+        : (tile.sensor_value_font == 3 || tile.sensor_value_font == 5) ? &ui_font_20
+        : &ui_font_16;
+    const int corner_edge = tile_layout::scale(16);
+    const int corner_w = std::max(96, round_px(l.node[kNodePv].x - l.ring) - corner_edge - tile_layout::scale(8));
+    const int corner_top = powerFlowOption(tile, kFlowHeaderBit) ? tile_layout::scale(46) : tile_layout::scale(14);
+    const int block_step = lv_font_get_line_height(cap_font) + lv_font_get_line_height(daily_val_font) +
+                           lv_font_get_line_height(daily_prev_font) + tile_layout::scale(14);
+    auto make_daily_block = [&](int idx, uint8_t role, int x, int y, bool right_align, uint32_t title_rgb,
+                                const char* caption) {
+      lv_obj_t* box = lv_obj_create(card);
+      lv_obj_remove_style_all(box);
+      lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+      lv_obj_set_size(box, corner_w, block_step - tile_layout::scale(4));
+      lv_obj_set_pos(box, x - pad_left, y - pad_top);
+      lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+      lv_obj_set_flex_align(box, LV_FLEX_ALIGN_START,
+                            right_align ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START,
+                            right_align ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START);
+      lv_obj_set_style_pad_row(box, tile_layout::scale(2), 0);
+      make_value_tappable(*st, box, role, kNodeHome);
+
+      lv_obj_t* cap = lv_label_create(box);
+      set_label_style(cap, lv_color_hex(title_rgb), cap_font);
+      lv_label_set_text(cap, caption);
+
+      lv_obj_t* val = lv_label_create(box);
+      set_label_style(val, lv_color_hex(ui_theme::text()), daily_val_font);
+      lv_label_set_text(val, "--");
+      st->daily_val[idx] = val;
+
+      lv_obj_t* prev = lv_label_create(box);
+      set_label_style(prev, lv_color_hex(muted_col), daily_prev_font);
+      lv_obj_set_style_opa(prev, LV_OPA_70, 0);
+      lv_label_set_text(prev, "");
+      lv_obj_add_flag(prev, LV_OBJ_FLAG_HIDDEN);
+      st->daily_prev[idx] = prev;
+    };
+
+    int ly = corner_top;
+    if (st->entities[kRoleDailyPv].length()) {
+      make_daily_block(0, kRoleDailyPv, corner_edge, ly, false, kSolarColor,
+                       i18n::power_flow_label(lang, PowerFlowLabel::NodePv));
+      ly += block_step;
+    }
+    if (st->entities[kRoleDailyExport].length()) {
+      make_daily_block(1, kRoleDailyExport, corner_edge, ly, false, kGridReturnColor,
+                       i18n::power_flow_label(lang, PowerFlowLabel::ShortExport));
+    }
+    int ry = corner_top;
+    const int right_x = round_px(width) - corner_edge - corner_w;
+    if (st->entities[kRoleDailyImport].length()) {
+      make_daily_block(2, kRoleDailyImport, right_x, ry, true, kGridColor,
+                       i18n::power_flow_label(lang, PowerFlowLabel::ShortImport));
+      ry += block_step;
+    }
+    if (st->entities[kRoleDailyHome].length()) {
+      make_daily_block(3, kRoleDailyHome, right_x, ry, true, muted_col,
+                       i18n::power_flow_label(lang, PowerFlowLabel::ShortHome));
+    }
+
+    register_state(st);
+    refresh(*st);
+    return card;
+  }
+
   const int gap = round_px(l.ring) + value_gap();
   const int edge = value_edge();
   for (uint8_t node = 0; node < kNodeCount; ++node) {
@@ -1475,7 +2066,7 @@ lv_obj_t* render_power_flow_tile(lv_obj_t* parent, int col, int row, const Tile&
     color_node(*st, header, kHeaderIconColor);
     if (tile.title.length()) {
       lv_obj_t* title = lv_label_create(card);
-      set_label_style(title, lv_color_hex(ui_theme::text()), font);
+      set_label_style(title, lv_color_hex(ui_theme::text()), value_font());
       lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
       const int right = round_px(width) - title_right();
       const int left = round_px(l.ring * 2.0f) + value_gap();
@@ -1507,6 +2098,12 @@ bool power_flow_entity_changed(const char* entity_id) {
   }
   if (used) g_any_dirty = true;
   return used;
+}
+
+void power_flow_on_history(const char* entity_id, const std::vector<float>& values) {
+  if (!entity_id || !*entity_id || values.empty()) return;
+  g_daily_histories[std::string(entity_id)] = values;
+  power_flow_entity_changed(entity_id);
 }
 
 void process_power_flow_updates() {

@@ -706,6 +706,7 @@ async function saveGestureEdge(select) {
     }
     if (activeSettingsPage === 'io') window.setTimeout(initHardwareIo, 0);
     if (activeSettingsPage === 'notifications') window.setTimeout(initNotifications, 0);
+    if (activeSettingsPage === 'audio') window.setTimeout(initAudio, 0);
   }
 
   function showSettingsPage(page) {
@@ -2042,6 +2043,10 @@ async function saveGestureEdge(select) {
     if (!Array.isArray(state.settings.rules)) state.settings.rules = [];
     notifyState = state;
     const settings = state.settings;
+    // A sound plays on the panel's own speaker or a media player of the Audio
+    // page; without either the section stays away.
+    const soundSection = notifyEl('notifySoundSection');
+    if (soundSection) soundSection.hidden = !state.speaker;
     document.querySelectorAll('[data-notify]').forEach(field => {
       const key = field.dataset.notify;
       if (!key || !(key in settings)) return;
@@ -2057,6 +2062,15 @@ async function saveGestureEdge(select) {
       option.textContent = t('notifySeconds').replace('%d', String(settings.shake_s));
       every.appendChild(option);
       every.value = option.value;
+    }
+    // The same for the card's time.
+    const card = notifyEl('notifyCardTime');
+    if (card && 'card_s' in settings && card.value !== String(settings.card_s)) {
+      const option = document.createElement('option');
+      option.value = String(settings.card_s);
+      option.textContent = t('notifySeconds').replace('%d', String(settings.card_s));
+      card.appendChild(option);
+      card.value = option.value;
     }
     updateNotifyDependents();
     renderNotifyRules();
@@ -2419,7 +2433,7 @@ async function saveGestureEdge(select) {
     notifyEl('notifyRuleListen').addEventListener('click', () => {
       const own = Number(notifyEl('notifyRuleChime').value);
       notifyAction('action=preview&chime=' + encodeURIComponent(own >= 0 ? own : notifyEl('notifyChime').value) +
-        '&volume=' + encodeURIComponent(notifyEl('notifyVolume').value));
+        '&volume=100');
     });
     // The rule on the panel as the fields stand, without saving: its
     // message (text, the shown icon, color and fill), its sound, its view.
@@ -2437,8 +2451,7 @@ async function saveGestureEdge(select) {
     const listen = notifyEl('notifyListen');
     if (listen) {
       listen.addEventListener('click', () => notifyAction('action=preview&chime=' +
-        encodeURIComponent(notifyEl('notifyChime').value) + '&volume=' +
-        encodeURIComponent(notifyEl('notifyVolume').value)));
+        encodeURIComponent(notifyEl('notifyChime').value) + '&volume=100'));
     }
   }
 
@@ -2457,6 +2470,390 @@ async function saveGestureEdge(select) {
       }
       if (!document.hidden) loadNotifications();
     }, NOTIFY_POLL_MS);
+  }
+  // Settings page "Audio" (audio_out.h, user 2026-12-12): one list of
+  // speakers, each with its volume, four switches (message and timer sounds,
+  // the wake word's sound, Assist's answer, lowering; user 2026-12-13),
+  // Listen and remove. "This panel" is the panel's
+  // own speaker (only where there is one, its volume is the panel's); the
+  // others are Home Assistant media players added with the entity picker.
+  // The server renders the frame and labels; this code fills in /api/audio,
+  // draws the rows and saves each change at once.
+  const AUDIO_MAX_SPEAKERS = 4;
+  // The switches as the settings store them (prefix "panel_" for the panel).
+  const AUDIO_ROLES = [['notify', 'mdi-bell', 'audioRoleNotify'], ['wake', 'mdi-microphone', 'audioRoleWake'],
+                       ['assist', 'mdi-account-voice', 'audioRoleAssist'],
+                       ['lower', 'mdi-volume-minus', 'audioRoleDuck']];
+  // The wake word's and the answer's switches need a microphone on the panel.
+  const AUDIO_MIC_ROLES = ['wake', 'assist'];
+  const AUDIO_DEFAULT_VOLUME = 50;
+  // The timer's volume: a boost on each speaker's volume (user 2026-12-13).
+  const AUDIO_TIMER_BOOST_MIN = 100;
+  const AUDIO_TIMER_BOOST_MAX = 200;
+  const AUDIO_TIMER_BOOST_DEFAULT = 150;
+  // The user's own timer sounds are options "file:<name>"; the built-in
+  // ones keep their ids (voice_timer::kSoundIds).
+  const AUDIO_TIMER_FILE = 'file:';
+  const AUDIO_ENTITY = /^media_player\.[a-z0-9_]+$/;
+  let audioState = null;
+  let audioBound = false;
+  let audioSaveTimer = null;
+  let audioSaveSequence = 0;
+
+  function audioEl(id) {
+    return document.getElementById(id);
+  }
+
+  // The settings list's short line, like the server's audio_out::summary().
+  function audioSummary(state) {
+    const parts = [];
+    if (state.panel_available && state.settings.panel) parts.push(t('audioPanelShort'));
+    state.settings.speakers.forEach(speaker => parts.push(speaker.name || speaker.entity));
+    return parts.length ? parts.join(' · ') : t('audioNone');
+  }
+
+  // A switch is on unless stored as false (lists from before the switches).
+  function audioRoleOn(entry, prefix, role) {
+    return entry[prefix + role] !== false;
+  }
+
+  function audioRowHtml(target, icon, title, volume, entry, prefix) {
+    const value = Math.max(0, Math.min(100, Math.round(Number(volume) || 0)));
+    const roles = AUDIO_ROLES.map(([role, roleIcon, label]) => {
+      if (AUDIO_MIC_ROLES.includes(role) && !audioState.assist) return '';
+      const on = audioRoleOn(entry, prefix, role);
+      return '<button class="audio-role' + (on ? ' on' : '') + '" type="button" data-audio-role="' + role +
+        '" aria-pressed="' + (on ? 'true' : 'false') + '" title="' + escapeHtml(t(label)) + '" aria-label="' +
+        escapeHtml(t(label)) + '"><i class="mdi ' + roleIcon + '"></i></button>';
+    }).join('');
+    return '<div class="msg-row audio-row" data-audio-target="' + escapeHtml(target) + '">' +
+      '<span class="msg-disc"><i class="mdi mdi-' + escapeHtml(icon) + '"></i></span>' +
+      '<span class="msg-text"><b>' + escapeHtml(title) + '</b></span>' +
+      '<div class="sound-row audio-volume"><input type="range" min="0" max="100" step="5" value="' + value +
+      '" aria-label="' + escapeHtml(t('audioVolume')) + '"><span class="vol">' + value + ' %</span></div>' +
+      '<span class="audio-roles">' + roles + '</span>' +
+      '<button class="btn btn-secondary audio-listen" type="button">' + escapeHtml(t('audioListen')) + '</button>' +
+      '<button class="msg-x" type="button" aria-label="' + escapeHtml(t('notifyRemove')) + '" title="' +
+      escapeHtml(t('notifyRemove')) + '"><i class="mdi mdi-close"></i></button></div>';
+  }
+
+  // A media player's own icon as the picker knows it; a speaker without one.
+  function audioSpeakerIcon(entity) {
+    const entry = entityPickerEntryFor(audioEl('audioAddSpeaker'), entity);
+    return normalizeMdiIconName(entry?.icon || '') || 'speaker';
+  }
+
+  function renderAudio() {
+    const list = audioEl('audioList');
+    if (!list || !audioState) return;
+    const s = audioState.settings;
+    let html = '';
+    if (audioState.panel_available && s.panel) {
+      html += audioRowHtml('panel', 'monitor-speaker', t('audioThisPanel'), audioState.panel_volume, s, 'panel_');
+    }
+    s.speakers.forEach(speaker => {
+      html += audioRowHtml(speaker.entity, audioSpeakerIcon(speaker.entity), speaker.name || speaker.entity,
+                           speaker.volume, speaker, '');
+    });
+    list.innerHTML = html;
+    list.hidden = !html;
+    const addPanel = audioEl('audioAddPanel');
+    if (addPanel) addPanel.hidden = !(audioState.panel_available && !s.panel);
+    const addSpeaker = audioEl('audioAddSpeaker')?.parentElement;
+    if (addSpeaker) addSpeaker.hidden = s.speakers.length >= AUDIO_MAX_SPEAKERS;
+    const sub = document.querySelector('.settings-nav-item[data-settings-page="audio"] .settings-nav-sub');
+    if (sub) sub.textContent = audioSummary(audioState);
+    // Assist (boards with a microphone): its switch, the legend's entry and
+    // the wake word's sound in the Tones section.
+    const wakeRow = audioEl('audioWakeRow');
+    if (wakeRow) wakeRow.hidden = !audioState.assist;
+    ['audioLegendWake', 'audioLegendAssist'].forEach(id => {
+      const legend = audioEl(id);
+      if (legend) legend.hidden = !audioState.assist;
+    });
+    const chime = audioEl('audioWakeChime');
+    if (chime) {
+      // A sound the list does not offer shows as Off.
+      chime.value = String(Number.isInteger(s.wake_chime) ? s.wake_chime : -1);
+      if (chime.selectedIndex < 0) chime.value = '-1';
+    }
+    renderAudioTimer();
+    // How much lower the music goes: the store keeps the volume it goes to.
+    const duck = audioEl('audioDuck');
+    if (duck && Number.isInteger(s.duck_percent)) {
+      const lower = 100 - s.duck_percent;
+      duck.value = String(lower);
+      const label = audioEl('audioDuckValue');
+      if (label) label.textContent = lower + ' %';
+    }
+    // The panel's highest volume (#182); the section exists only with a
+    // speaker of its own.
+    const limit = audioEl('audioLimit');
+    if (limit && Number.isInteger(audioState.panel_limit) && audioState.panel_limit > 0) {
+      limit.value = String(audioState.panel_limit);
+      const label = audioEl('audioLimitValue');
+      if (label) label.textContent = audioState.panel_limit + ' %';
+    }
+  }
+
+  // The Timer rows: the sound (built-in, the Bridge's own sounds, Off) and
+  // the boost.
+  function renderAudioTimer() {
+    const s = audioState.settings;
+    const select = audioEl('audioTimerSound');
+    if (select) {
+      select.querySelectorAll('option[data-audio-file]').forEach(option => option.remove());
+      const files = Array.isArray(audioState.timer_files) ? audioState.timer_files.slice() : [];
+      // A chosen sound the Bridge does not list (yet) stays shown.
+      if (s.timer_sound === 'bridge' && s.timer_file && !files.includes(s.timer_file)) files.push(s.timer_file);
+      // Off, the built-in sounds (server-rendered), then the own ones.
+      files.forEach(name => {
+        const option = document.createElement('option');
+        option.value = AUDIO_TIMER_FILE + name;
+        option.textContent = name;
+        option.dataset.audioFile = '1';
+        select.appendChild(option);
+      });
+      select.value = s.timer_sound === 'bridge' ? AUDIO_TIMER_FILE + (s.timer_file || '') : String(s.timer_sound || '');
+      if (select.selectedIndex < 0) select.value = 'rising_three';
+    }
+    const boost = audioEl('audioTimerBoost');
+    if (boost) {
+      const value = Number.isInteger(s.timer_boost) ? s.timer_boost : AUDIO_TIMER_BOOST_DEFAULT;
+      boost.value = String(value);
+      const label = audioEl('audioTimerBoostValue');
+      if (label) label.textContent = value + ' %';
+    }
+  }
+
+  function applyAudioState(state) {
+    const audio = state?.audio;
+    if (!audio || !audio.settings || !Array.isArray(audio.settings.speakers)) return;
+    audioState = audio;
+    renderAudio();
+  }
+
+  async function loadAudio() {
+    try {
+      const response = await fetch('/api/audio', {cache: 'no-store'});
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const state = await response.json();
+      // A change waiting to be saved is newer than this answer.
+      if (!audioSaveTimer) applyAudioState(state);
+    } catch (error) {
+      console.error('Audio: load failed', error);
+    }
+  }
+
+  async function saveAudioNow() {
+    clearTimeout(audioSaveTimer);
+    audioSaveTimer = null;
+    if (!audioState) return false;
+    const sequence = ++audioSaveSequence;
+    const s = audioState.settings;
+    const roles = (entry, prefix) => Object.fromEntries(AUDIO_ROLES.map(([role]) =>
+      [prefix + role, audioRoleOn(entry, prefix, role)]));
+    const body = Object.assign({panel: !!s.panel, wake_chime: Number.isInteger(s.wake_chime) ? s.wake_chime : -1,
+                                duck_percent: Number.isInteger(s.duck_percent) ? s.duck_percent : 30,
+                                timer_sound: String(s.timer_sound || 'rising_three'),
+                                timer_file: String(s.timer_file || ''),
+                                timer_boost: Number.isInteger(s.timer_boost) ? s.timer_boost : AUDIO_TIMER_BOOST_DEFAULT,
+                                speakers: s.speakers.map(entry => Object.assign(
+                                  {entity: entry.entity, name: entry.name, volume: entry.volume}, roles(entry, '')))},
+                               roles(s, 'panel_'));
+    if (audioState.panel_available) {
+      body.panel_volume = audioState.panel_volume;
+      if (Number.isInteger(audioState.panel_limit) && audioState.panel_limit > 0) {
+        body.panel_limit = audioState.panel_limit;
+      }
+    }
+    try {
+      const response = await fetch('/api/audio', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+      });
+      const state = await response.json().catch(() => ({}));
+      if (!response.ok || !state.success) throw new Error('HTTP ' + response.status);
+      if (sequence === audioSaveSequence && !audioSaveTimer) applyAudioState(state);
+      return true;
+    } catch (error) {
+      console.error('Audio: save failed', error);
+      showNotification(t('networkErrorSave'), false);
+      if (sequence === audioSaveSequence) loadAudio();
+      return false;
+    }
+  }
+
+  // Sliders fire often: one request after the last change.
+  function saveAudioSoon(delay) {
+    clearTimeout(audioSaveTimer);
+    audioSaveTimer = setTimeout(saveAudioNow, delay);
+  }
+
+  function audioRowTarget(element) {
+    return element?.closest?.('.audio-row')?.dataset.audioTarget || '';
+  }
+
+  async function testAudio(target, volume, chime) {
+    // The speaker list reaches the Bridge with the save: it goes first.
+    if (audioSaveTimer && !(await saveAudioNow())) return;
+    try {
+      const response = await fetch('/api/audio/test', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams(Number.isInteger(chime)
+          ? {target, volume: String(volume), chime: String(chime)}
+          : {target, volume: String(volume)}).toString()
+      });
+      const state = await response.json().catch(() => ({}));
+      if (!response.ok || !state.success) throw new Error('HTTP ' + response.status);
+    } catch (error) {
+      console.error('Audio: test failed', error);
+      showNotification(t('saveFailed'), false);
+    }
+  }
+
+  function bindAudio() {
+    if (audioBound) return;
+    const list = audioEl('audioList');
+    const add = audioEl('audioAddSpeaker');
+    if (!list || !add) return;
+    audioBound = true;
+    list.addEventListener('input', event => {
+      const slider = event.target;
+      if (!audioState || slider?.type !== 'range') return;
+      const target = audioRowTarget(slider);
+      const value = Math.max(0, Math.min(100, Math.round(Number(slider.value) || 0)));
+      const label = slider.parentElement?.querySelector('.vol');
+      if (label) label.textContent = value + ' %';
+      if (target === 'panel') {
+        audioState.panel_volume = value;
+      } else {
+        const speaker = audioState.settings.speakers.find(entry => entry.entity === target);
+        if (!speaker) return;
+        speaker.volume = value;
+      }
+      saveAudioSoon(400);
+    });
+    list.addEventListener('click', event => {
+      if (!audioState) return;
+      const button = event.target?.closest?.('button');
+      const target = audioRowTarget(button);
+      if (!button || !target) return;
+      if (button.classList.contains('audio-listen')) {
+        const slider = button.closest('.audio-row').querySelector('input[type="range"]');
+        testAudio(target, Number(slider?.value) || 0);
+        return;
+      }
+      const role = button.dataset.audioRole;
+      if (role) {
+        const entry = target === 'panel' ? audioState.settings
+          : audioState.settings.speakers.find(speaker => speaker.entity === target);
+        if (!entry) return;
+        const prefix = target === 'panel' ? 'panel_' : '';
+        entry[prefix + role] = !audioRoleOn(entry, prefix, role);
+        renderAudio();
+        saveAudioSoon(0);
+        return;
+      }
+      if (!button.classList.contains('msg-x')) return;
+      if (target === 'panel') {
+        audioState.settings.panel = false;
+      } else {
+        audioState.settings.speakers = audioState.settings.speakers.filter(entry => entry.entity !== target);
+      }
+      renderAudio();
+      saveAudioSoon(0);
+    });
+    audioEl('audioAddPanel')?.addEventListener('click', () => {
+      if (!audioState) return;
+      audioState.settings.panel = true;
+      AUDIO_ROLES.forEach(([role]) => { audioState.settings['panel_' + role] = true; });
+      renderAudio();
+      saveAudioSoon(0);
+    });
+    const limit = audioEl('audioLimit');
+    limit?.addEventListener('input', () => {
+      if (!audioState) return;
+      const value = Math.max(20, Math.min(100, Math.round(Number(limit.value) || 0)));
+      const label = audioEl('audioLimitValue');
+      if (label) label.textContent = value + ' %';
+      audioState.panel_limit = value;
+      saveAudioSoon(400);
+    });
+    // The loudest the panel plays now: the test sound at full volume.
+    audioEl('audioLimitListen')?.addEventListener('click', () => testAudio('panel', 100));
+    audioEl('audioWakeChime')?.addEventListener('change', event => {
+      if (!audioState) return;
+      audioState.settings.wake_chime = Number(event.target.value);
+      saveAudioSoon(0);
+    });
+    audioEl('audioWakeListen')?.addEventListener('click', () => {
+      const chime = Number(audioEl('audioWakeChime')?.value);
+      if (chime >= 0) testAudio('wake', 0, chime);
+    });
+    audioEl('audioTimerSound')?.addEventListener('change', event => {
+      if (!audioState) return;
+      const value = String(event.target.value || '');
+      if (value.startsWith(AUDIO_TIMER_FILE)) {
+        audioState.settings.timer_sound = 'bridge';
+        audioState.settings.timer_file = value.slice(AUDIO_TIMER_FILE.length);
+      } else {
+        audioState.settings.timer_sound = value;
+        audioState.settings.timer_file = '';
+      }
+      saveAudioSoon(0);
+    });
+    const timerBoost = audioEl('audioTimerBoost');
+    timerBoost?.addEventListener('input', () => {
+      if (!audioState) return;
+      const value = Math.max(AUDIO_TIMER_BOOST_MIN, Math.min(AUDIO_TIMER_BOOST_MAX,
+                                                             Math.round(Number(timerBoost.value) || 0)));
+      const label = audioEl('audioTimerBoostValue');
+      if (label) label.textContent = value + ' %';
+      audioState.settings.timer_boost = value;
+      saveAudioSoon(400);
+    });
+    // The stored timer sound once, as a finished timer plays it.
+    audioEl('audioTimerListen')?.addEventListener('click', () => {
+      if (audioEl('audioTimerSound')?.value !== 'off') testAudio('timer_sound', 0);
+    });
+    const duck = audioEl('audioDuck');
+    duck?.addEventListener('input', () => {
+      if (!audioState) return;
+      const lower = Math.max(0, Math.min(100, Math.round(Number(duck.value) || 0)));
+      const label = audioEl('audioDuckValue');
+      if (label) label.textContent = lower + ' %';
+      audioState.settings.duck_percent = 100 - lower;
+      saveAudioSoon(400);
+    });
+    // The lowering's Test: the test chime while the lowering speakers go down.
+    audioEl('audioDuckTest')?.addEventListener('click', () => testAudio('lower', 0));
+    add.addEventListener('change', () => {
+      const entity = add.value;
+      if (!entity || !audioState) return;
+      const speakers = audioState.settings.speakers;
+      if (AUDIO_ENTITY.test(entity) && !speakers.some(entry => entry.entity === entity) &&
+          speakers.length < AUDIO_MAX_SPEAKERS) {
+        const entry = entityPickerEntryFor(add, entity);
+        speakers.push({entity, name: String(entry?.label || entry?.name || '').slice(0, 60),
+                       volume: AUDIO_DEFAULT_VOLUME, notify: true, assist: true, lower: true});
+        renderAudio();
+        saveAudioSoon(0);
+      }
+      // Back to "+ Add speaker".
+      add.value = '';
+    });
+  }
+
+  function initAudio() {
+    bindAudio();
+    if (!audioBound) return;
+    loadAudio();
+    // Opening the page asks the Bridge for the own timer sounds: once more
+    // when its list has had time to arrive.
+    setTimeout(loadAudio, 1500);
   }
 
   let fileManagerLoaded = false;
@@ -5365,6 +5762,15 @@ async function saveGestureEdge(select) {
     if (Number(tile.type) === 12 && snapshot?.weather_colored_icons !== undefined) {
       tile.sensor_display_mode = ['0','false'].includes(String(snapshot.weather_colored_icons)) ? 1 : 0;
     }
+    if (Number(tile.type) === 5 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'switch_popup_only')) {
+      tile.sensor_display_mode = ['1', 'true', 'on'].includes(String(snapshot.switch_popup_only)) ? 1 : 0;
+    }
+    if (Number(tile.type) === 1 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'sensor_invert_sign')) {
+      tile.key_modifier = ['1', 'true', 'on'].includes(String(snapshot.sensor_invert_sign)) ? 1 : 0;
+    }
+    if (Number(tile.type) === 1 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'sensor_popup_switch')) {
+      tile.flow_entities = snapshot.sensor_popup_switch || '';
+    }
     tiles[index] = tile;
     tilesData[tab] = tiles;
   }
@@ -6442,13 +6848,19 @@ async function saveGestureEdge(select) {
   }
 
   // States can be numbers or text: the current state picks the bar or the
-  // state list while neither holds colors.
-  function iconColorSensorIsText(tab, sourceEntity = null) {
+  // state list while neither holds colors. An entity the panel has no usable
+  // state for (not subscribed yet, unavailable) is neither: both stay open
+  // (#192).
+  function iconColorStateKind(state) {
+    const raw = iconColorPayloadState(state ?? '');
+    if (!raw || ['unavailable', 'unknown', 'none', 'null', '--'].includes(raw.toLowerCase())) return '';
+    return iconColorLeadingNumber(raw) === null ? 'text' : 'number';
+  }
+
+  function iconColorSensorKind(tab, sourceEntity = null) {
     const entity = sourceEntity ?? (iconColorEl(tab, '_sensor_entity')?.value || '');
     const meta = typeof sensorMetaCache === 'object' ? sensorMetaCache : null;
-    const raw = iconColorPayloadState(meta?.values?.[entity] ?? '');
-    if (!raw || ['unavailable', 'unknown', 'none', 'null', '--'].includes(raw.toLowerCase())) return false;
-    return iconColorLeadingNumber(raw) === null;
+    return iconColorStateKind(meta?.values?.[entity]);
   }
 
   function iconColorMarkActive(tab, role, value) {
@@ -6521,9 +6933,9 @@ async function saveGestureEdge(select) {
         showBar = hasBar;
         showRows = hasRows;
       } else {
-        const text = iconColorSensorIsText(tab, kind === 'self' ? iconColorOwnEntity(tab, type) : layer.entity);
-        showBar = !text;
-        showRows = text;
+        const stateKind = iconColorSensorKind(tab, kind === 'self' ? iconColorOwnEntity(tab, type) : layer.entity);
+        showBar = stateKind !== 'text';
+        showRows = stateKind !== 'number';
         if (typeof isSensorMetaCacheLoaded === 'function' && !isSensorMetaCacheLoaded() &&
             typeof fetchSensorMetaCache === 'function' && block.dataset.metaRequested !== '1') {
           block.dataset.metaRequested = '1';
@@ -8502,6 +8914,8 @@ async function saveGestureEdge(select) {
       prefix + '_binary_sensor_popup_open_mode');
       const unitInput = document.getElementById(prefix + '_sensor_unit');
       const decimalsInput = document.getElementById(prefix + '_sensor_decimals');
+      const sensorInvertSignCheck = document.getElementById(prefix + '_sensor_invert_sign');
+      const sensorPopupSwitchSelect = document.getElementById(prefix + '_sensor_popup_switch');
       const valueFontSelect = document.getElementById(prefix + '_sensor_value_font');
       const sensorPopupModeSelect = document.getElementById(prefix + '_sensor_popup_open_mode');
       const displayModeSelect = document.getElementById(prefix + '_sensor_display_mode');
@@ -8533,6 +8947,7 @@ async function saveGestureEdge(select) {
     const switchSelect = document.getElementById(prefix + '_switch_entity');
     const switchStyleSelect = document.getElementById(prefix + '_switch_style');
     const switchPopupModeSelect = document.getElementById(prefix + '_switch_popup_open_mode');
+    const switchPopupOnlyCheck = document.getElementById(prefix + '_switch_popup_only');
     const mediaSelect = document.getElementById(prefix + '_media_entity');
     const climateSelect = document.getElementById(prefix + '_climate_entity');
     const coverSelect = document.getElementById(prefix + '_cover_entity');
@@ -8671,6 +9086,9 @@ async function saveGestureEdge(select) {
     }
     bindLive(weatherPopupModeSelect, 'change', 'weatherPopupMode', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(weatherColoredIconsCheck, 'change', 'weatherColoredIcons', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(document.getElementById(prefix + '_weather_value_font'), 'change', 'weatherValueFont', () => { updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(sensorInvertSignCheck, 'change', 'sensorInvertSign', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(sensorPopupSwitchSelect, 'change', 'sensorPopupSwitch', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energySelect, 'change', 'energyEntity', () => {
       maybeFillTitleFromEnergy(tab);
       updateTilePreview(tab);
@@ -8744,6 +9162,7 @@ async function saveGestureEdge(select) {
     // A camera map's interval.
     bindLive(document.getElementById(prefix + '_vacuum_every'), 'change', 'vacuumEvery', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(switchPopupModeSelect, 'change', 'switchPopupMode', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    bindLive(switchPopupOnlyCheck, 'change', 'switchPopupOnly', () => { updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(mediaSelect, 'change', 'mediaEntity', () => { maybeFillTitleFromMedia(tab); updateTilePreview(tab); updateMediaValuePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(climateSelect, 'change', 'climateEntity', () => {
       maybeFillTitleFromEntity(tab, '_climate_entity');
@@ -8794,16 +9213,36 @@ async function saveGestureEdge(select) {
       });
     }
     // Power flow: the node sensors and the options (types/power_flow).
-    for (const field of ['flow_pv_entity', 'flow_grid_entity', 'flow_battery_entity', 'flow_battery_charge_entity',
-                         'flow_home_entity', 'flow_header', 'flow_card', 'flow_grid_invert', 'flow_battery_invert']) {
+    for (const field of ['flow_pv_entity', 'flow_pv_secondary_entity', 'flow_grid_entity', 'flow_grid_export_entity',
+                         'flow_battery_entity', 'flow_battery_charge_entity', 'flow_home_entity',
+                         'flow_daily_pv_entity', 'flow_daily_export_entity', 'flow_daily_import_entity',
+                         'flow_daily_home_entity',
+                         'flow_header', 'flow_card', 'flow_grid_invert', 'flow_battery_invert',
+                         'flow_extended', 'flow_value_font']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
         if (field === 'flow_header') powerFlowHeaderTitle(prefix);
+        if (field === 'flow_extended' && typeof syncPowerFlowExtendedVisibility === 'function') {
+          syncPowerFlowExtendedVisibility(prefix);
+        }
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });
     }
-    // Buffer tank: charge level and 3..4 temperature sensors (types/buffer_tank).
+    // Buffer tank: charge level, 3..4 temperature sensors, and value font size (types/buffer_tank).
     for (const field of ['buffer_level_entity', 'buffer_temp1_entity', 'buffer_temp2_entity',
-                         'buffer_temp3_entity', 'buffer_temp4_entity']) {
+                         'buffer_temp3_entity', 'buffer_temp4_entity', 'buffer_tank_value_font']) {
+      bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
+        updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+      });
+    }
+    // Dual graph: two sensors, units, and value font size (types/dual_graph).
+    for (const field of ['dual_sensor1_entity', 'dual_sensor2_entity', 'dual_unit1',
+                         'dual_unit2', 'dual_value_font']) {
+      bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
+        updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+      });
+    }
+    // Energy chart: grid import, grid export, PV production (types/energy_chart).
+    for (const field of ['energy_chart_grid_in', 'energy_chart_grid_out', 'energy_chart_pv']) {
       bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
         updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
       });
@@ -9450,6 +9889,7 @@ async function saveGestureEdge(select) {
       applyPowerFlowPreview(tileElem, {
         flow_entities: powerFlowRecordFromInputs(prefix),
         key_code: powerFlowOptionsFromInputs(prefix),
+        sensor_value_font: Number(document.getElementById(prefix + '_flow_value_font')?.value || 0),
         span_w: tileSpan('span_w'),
         span_h: tileSpan('span_h'),
         title,
@@ -9462,12 +9902,30 @@ async function saveGestureEdge(select) {
       applyBufferTankPreview(tileElem, {
         sensor_entity: String(document.getElementById(prefix + '_buffer_level_entity')?.value || '').trim(),
         flow_entities: bufferTankRecordFromInputs(prefix),
+        sensor_value_font: Number(document.getElementById(prefix + '_buffer_tank_value_font')?.value || 0),
         span_w: tileSpan('span_w'),
         span_h: tileSpan('span_h'),
         title
       }, sensorMetaCache);
     } else {
       tileElem.querySelectorAll(':scope > .buffer-tank-preview').forEach(node => node.remove());
+    }
+    if (previewKind === 'dual_graph' && typeof applyDualGraphPreview === 'function') {
+      applyDualGraphPreview(tileElem, {
+        sensor_entity: String(document.getElementById(prefix + '_dual_sensor1_entity')?.value || '').trim(),
+        flow_entities: String(document.getElementById(prefix + '_dual_sensor2_entity')?.value || '').trim(),
+        sensor_unit: String(document.getElementById(prefix + '_dual_unit1')?.value || '').trim(),
+        scene_alias: String(document.getElementById(prefix + '_dual_unit2')?.value || '').trim(),
+        sensor_value_font: Number(document.getElementById(prefix + '_dual_value_font')?.value || 0),
+        title
+      }, sensorMetaCache);
+    } else {
+      tileElem.querySelectorAll(':scope > .dual-graph-preview').forEach(node => node.remove());
+    }
+    if (previewKind === 'energy_chart' && typeof applyEnergyChartPreview === 'function') {
+      applyEnergyChartPreview(tileElem, { title });
+    } else {
+      tileElem.querySelectorAll(':scope > .energy-chart-preview').forEach(node => node.remove());
     }
     if (typeof applyTileRulesTint === 'function' && typeof collectIconColorRecord === 'function' &&
         typeof iconColorOwnEntity === 'function') {
@@ -10090,6 +10548,18 @@ async function saveGestureEdge(select) {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
+  // An export's file name tells the panels apart (issue #194): Home's own
+  // title (the head bar tab's, left out when it is the automatic one), the
+  // model and the start of the device ID, whose end is the same on many boards.
+  function exportFileName() {
+    const tab = document.querySelector('textarea.home-head-title')?.id.replace(/_head_tile_title$/, '');
+    const parts = ['hometiles', tab ? homeHeadState(tab).title : '', PANEL_MODEL, PANEL_ID.slice(0, 4)]
+      .map(part => part.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')).filter(Boolean);
+    const now = new Date();
+    const time = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+    return [...parts, time.replace('T', '_').replace(/:/g, '-')].join('_') + '.json';
+  }
+
   function parseBgColorValue(value) {
     if (value === undefined || value === null) return 0;
     if (typeof value === 'string') {
@@ -10195,6 +10665,8 @@ async function saveGestureEdge(select) {
       // other layouts' places come with the layout file (tile_layouts.h).
       const layoutsRequest = fetch('/api/layouts', {cache: 'no-store'})
         .then(res => res.ok ? res.json() : null).catch(() => null);
+      const notificationsRequest = fetch('/api/notifications', {cache: 'no-store'})
+        .then(res => res.ok ? res.json() : null).catch(() => null);
       const tilesLists = await Promise.all(folders.map(async folder => {
         const response = await fetch(
           '/api/tiles?folder=' + encodeURIComponent(folder.id) + '&layout=classic');
@@ -10216,6 +10688,7 @@ async function saveGestureEdge(select) {
           Array.isArray(tilesLists[idx]) ? tilesLists[idx] : [];
       });
       const layoutData = await layoutsRequest;
+      const notificationsData = await notificationsRequest;
 
       const payload = {
         version: 3,
@@ -10223,13 +10696,16 @@ async function saveGestureEdge(select) {
         folders: folders,
         grids: grids,
         settings_tile: exportSettingsTileState(layoutData),
+        notifications: (notificationsData?.success && notificationsData.settings && typeof notificationsData.settings === 'object')
+          ? notificationsData.settings : undefined,
         // Every layout goes with the tiles (user 2026-10-21): the bar and
         // upright places with the pages, the screensaver clock and where
-        // Settings is parked per layout. Only a panel with the same screen
-        // takes them back.
+        // Settings is parked per layout. Another screen takes the layouts
+        // whose places fit into its own grid (layoutPlacesHere).
         layouts: layoutData?.success ? {
           screen_width: LAYOUTS.classic.screenW,
           screen_height: LAYOUTS.classic.screenH,
+          grids: {bar: [LAYOUTS.bar?.cols, LAYOUTS.bar?.rows], portrait: [LAYOUTS.portrait?.cols, LAYOUTS.portrait?.rows]},
           active: layoutData.stored,
           places: layoutData.places,
           clock: layoutData.clock,
@@ -10248,8 +10724,7 @@ async function saveGestureEdge(select) {
           }
         }
       };
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      downloadJsonFile('waveshare_tiles_' + ts + '.json', JSON.stringify(payload, null, 2));
+      downloadJsonFile(exportFileName(), JSON.stringify(payload, null, 2));
       showNotification(t('exportCreated'));
     } catch (e) {
       showNotification(t('exportFailed'), false);
@@ -10586,16 +11061,55 @@ async function saveGestureEdge(select) {
     await applyImportGrid(folderId, currentTiles, plan, systemType, folderName, sourceToTarget, sourceFolderId);
   }
 
-  // Every layout of an export from a panel with the same screen comes back
-  // with its tiles (user 2026-10-21: all three together). The classic places
+  // The head bar and upright grids of the boards' screens, for backups that do
+  // not name theirs (before 2026-12-17).
+  const BACKUP_GRIDS = {
+    '1280x800': {bar: [6, 4], portrait: [4, 6.5]}, '1280x720': {bar: [5, 3], portrait: [3, 6]},
+    '1024x600': {bar: [5, 3], portrait: [3, 6]}, '720x720': {bar: [3, 3]}, '480x480': {bar: [3, 3]},
+    '800x480': {bar: [4, 3], portrait: [3, 5.5]}, '480x800': {bar: [4, 3], portrait: [3, 5.5]}
+  };
+
+  // A layout's places from the backup for this panel's grid, or null when it
+  // cannot hold them all. Places are cells: they stay where they are, the
+  // screensaver's keep to the bottom rows, and a tile beside the screen (the
+  // layout window's storage) stays beside it.
+  function layoutPlacesHere(layouts, key) {
+    const places = layouts.places?.[key];
+    if (!places || typeof places !== 'object') return null;
+    const to = [Number(LAYOUTS[key].cols), Number(LAYOUTS[key].rows)];
+    const sameScreen = Number(layouts.screen_width) === LAYOUTS.classic.screenW &&
+      Number(layouts.screen_height) === LAYOUTS.classic.screenH;
+    if (sameScreen) return places;
+    const from = [layouts.grids?.[key], BACKUP_GRIDS[`${layouts.screen_width}x${layouts.screen_height}`]?.[key]]
+      .find(grid => Array.isArray(grid) && grid.length === 2 && grid.every(value => Number(value) > 0));
+    if (!from) return null;
+    const moved = {};
+    for (const [folder, views] of Object.entries(places)) {
+      const here = moved[folder] = {};
+      for (const [view, place] of Object.entries(views || {})) {
+        if (!Array.isArray(place) || place.length !== 4) continue;
+        const [col, row, w, h] = place.map(Number);
+        if (col < 0 || row < 0 || col + w > from[0] || row + h > from[1]) {
+          here[view] = [col + w > from[0] ? Math.max(to[0], col + to[0] - from[0]) : col,
+                        row + h > from[1] ? Math.max(to[1], row + to[1] - from[1]) : row, w, h];
+          continue;
+        }
+        const at = Number(folder) === SCREENSAVER_FOLDER_ID ? row + to[1] - from[1] : row;
+        if (at < 0 || col + w > to[0] || at + h > to[1]) return null;
+        here[view] = [col, at, w, h];
+      }
+    }
+    return moved;
+  }
+
+  // Every layout of an export comes back with its tiles (user 2026-10-21: all
+  // three together), on another screen the ones that fit. The classic places
   // came with the tiles; the bar and upright places go to the imported tiles
   // (their new IDs) and the screensaver's (its slot keys, screensaver_places.h),
   // with the pages, the screensaver clock and where Settings is parked.
   // False when the panel refused a layout (its reason in the log).
   async function restoreImportLayouts(layouts, sourceToTarget, screensaverTiles) {
     if (!layouts || typeof layouts !== 'object') return true;
-    if (Number(layouts.screen_width) !== LAYOUTS.classic.screenW ||
-        Number(layouts.screen_height) !== LAYOUTS.classic.screenH) return true;
     const tiles = {};
     for (const target of new Set(importedSlots.map(slot => slot.target))) {
       tiles[target] = await fetchTilesForImport(target);
@@ -10621,7 +11135,7 @@ async function saveGestureEdge(select) {
       if (!LAYOUTS[key]?.available) continue;
       const request = {layout: key};
       if (typeof parked[layoutIndex] === 'boolean') request.settings_parked = parked[layoutIndex];
-      const places = key !== 'classic' ? layouts.places?.[key] : null;
+      const places = key !== 'classic' ? layoutPlacesHere(layouts, key) : null;
       if (places && typeof places === 'object') {
         const folders = {};
         for (const slot of importedSlots) {
@@ -10651,11 +11165,13 @@ async function saveGestureEdge(select) {
       }
       // The pages belong to both bar layouts: the first one stores them.
       // Pages have no PIN (an export carries none).
-      if (key === 'bar' && pages) {
+      if (key === 'bar' && pages && places) {
         request.pages = pages;
         request.unlock = true;
       }
-      const clock = key !== 'classic' ? layouts.clock?.[key] : null;
+      // The screensaver clock of every layout, the classic one too: its config
+      // carries only the place in the layout the panel showed.
+      const clock = layouts.clock?.[key];
       if (Array.isArray(clock) && clock.length === 4) request.clock = clock;
       if (Object.keys(request).length === 1) continue;
       const res = await fetch('/api/layouts', {method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -10669,6 +11185,21 @@ async function saveGestureEdge(select) {
     return ok;
   }
 
+  // The screensaver's tiles with their classic storage: a tile made in a bar
+  // layout without room in the classic one has only a placeholder place there,
+  // under another tile. New backups mark it, older ones name it only in the
+  // layouts' places (classic_parked, keyed by slot + 1).
+  function screensaverTilesWithStorage(tiles, layouts, sameScreen) {
+    const parked = layouts?.places?.classic_parked?.[String(SCREENSAVER_FOLDER_ID)] || {};
+    return tiles.map((tile, index) => {
+      const spot = parked[String(index + 1)];
+      if (!tile || !(tile.layout_hidden || spot)) return tile;
+      const marked = {...tile, layout_hidden: true};
+      if (sameScreen && Array.isArray(spot) && spot.length === 4) marked.layout_spot = spot;
+      return marked;
+    });
+  }
+
   function prepareScreensaverTilesForImport(sourceTiles, sourceLayout) {
     const tileCount = TILES_PER_GRID;
     const sourceCols = Number(sourceLayout?.grid_cols || 0);
@@ -10679,11 +11210,21 @@ async function saveGestureEdge(select) {
       .filter(entry => Number(entry.tile.type || 0) !== 0);
 
     if (sameLayout) {
-      return sourceEntries.slice(0, tileCount).map(entry => ({
-        targetIndex: entry.sourceIndex,
-        sourceIndex: entry.sourceIndex,
-        tile: entry.tile
-      }));
+      // A tile that finds its place taken goes to the classic storage: the
+      // panel would refuse it, and an import never stops halfway for it.
+      const size = value => (Number(value) >= 0.5 ? Number(value) : 1);
+      const shown = [];
+      return sourceEntries.slice(0, tileCount).map(entry => {
+        let tile = entry.tile;
+        if (!tile.layout_hidden) {
+          const place = {col: Number(tile.col || 0), row: Number(tile.row || 0), w: size(tile.span_w), h: size(tile.span_h)};
+          const taken = shown.some(other => place.col < other.col + other.w && other.col < place.col + place.w &&
+            place.row < other.row + other.h && other.row < place.row + place.h);
+          if (taken) tile = {...tile, layout_hidden: true};
+          else shown.push(place);
+        }
+        return {targetIndex: entry.sourceIndex, sourceIndex: entry.sourceIndex, tile};
+      });
     }
 
     // An import between 7xN and 4xN keeps the relative arrangement of the two
@@ -10719,7 +11260,7 @@ async function saveGestureEdge(select) {
       const desiredRow = Math.min(GRID_ROWS - spanH, firstTargetRow + sourceRowOffset);
 
       let best = null;
-      for (let row = firstTargetRow; row <= GRID_ROWS - spanH; row += 0.5) {
+      for (let row = firstTargetRow; !tile.layout_hidden && row <= GRID_ROWS - spanH; row += 0.5) {
         for (let col = 0; col <= GRID_COLS - spanW; col += 0.5) {
           let free = true;
           for (let y = row * 2; y < (row + spanH) * 2 && free; y++) {
@@ -10732,8 +11273,16 @@ async function saveGestureEdge(select) {
           if (!best || score < best.score) best = { row, col, score };
         }
       }
+      // No room here, or none where it came from: the classic storage, with a
+      // placeholder place. One tile too many never refuses the whole import.
       if (!best) {
-        throw new TileImportError('Screensaver grid does not fit', 'conflict', tile, t('importScreensaver'));
+        prepared.push({
+          targetIndex: prepared.length,
+          sourceIndex: entry.sourceIndex,
+          tile: {...tile, layout_hidden: true, layout_spot: undefined, col: 0, row: firstTargetRow,
+                 span_w: mediaTile ? MEDIA_TILE_MIN_SPAN : 1, span_h: mediaTile ? MEDIA_TILE_MIN_SPAN : 1}
+        });
+        continue;
       }
       for (let y = best.row * 2; y < (best.row + spanH) * 2; y++) {
         for (let x = best.col * 2; x < (best.col + spanW) * 2; x++) occupied[y][x] = true;
@@ -10844,7 +11393,9 @@ async function saveGestureEdge(select) {
         ? payload.screensaver
         : null;
       const screensaverConfig = screensaverBlock?.config || payload.screensaver_config;
-      const screensaverGrid = screensaverBlock?.grid || payload.screensaver_grid;
+      const screensaverSource = screensaverBlock?.grid || payload.screensaver_grid;
+      const screensaverGrid = Array.isArray(screensaverSource)
+        ? screensaverTilesWithStorage(screensaverSource, layoutsBlock, sameScreen) : screensaverSource;
 
       // The Settings tile follows the export (issue #70): hidden there is
       // hidden here, shown there comes back at its exported place. Exports
@@ -10954,6 +11505,33 @@ async function saveGestureEdge(select) {
         throw new Error('Import layouts not restored');
       }
 
+      if (payload.notifications && typeof payload.notifications === 'object') {
+        const notifSettings = { ...payload.notifications };
+        if (Array.isArray(notifSettings.rules)) {
+          notifSettings.rules = notifSettings.rules.map(rule => {
+            if (!rule || typeof rule !== 'object') return rule;
+            const copy = { ...rule };
+            const openStr = String(copy.open || '');
+            if (openStr.startsWith('folder:')) {
+              const oldId = Number(openStr.slice(7));
+              if (sourceToTarget && sourceToTarget.has(oldId)) {
+                copy.open = 'folder:' + sourceToTarget.get(oldId);
+              }
+            }
+            return copy;
+          });
+        }
+        try {
+          await fetch('/api/notifications', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(notifSettings)
+          });
+        } catch (err) {
+          console.warn('Notification settings import skipped:', err);
+        }
+      }
+
       try { localStorage.removeItem('tileDrafts'); } catch (e) {}
       importProgress = null;
       setImportProgress(t('importComplete'), 'done', 'success');
@@ -11056,6 +11634,8 @@ async function saveGestureEdge(select) {
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
+      fd.append('sensor_invert_sign', Number(tile.key_modifier) === 1 ? '1' : '0');
+      fd.append('sensor_popup_switch', tile.flow_entities || '');
     } else if (safeType >= 21 && safeType <= 23) {
       const kind = ['number', 'select', 'datetime'][safeType - 21];
       fd.append(kind + '_entity', tile.sensor_entity || tile[kind + '_entity'] || '');
@@ -11092,6 +11672,7 @@ async function saveGestureEdge(select) {
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
+      fd.append('switch_popup_only', Number(tile.sensor_display_mode) === 1 ? '1' : '0');
     } else if (safeType === 8) {
       fd.append('tile_border', Number(tile.sensor_display_mode) === 1 ? '0' : '1');
     } else if (safeType === 10) {
@@ -11115,6 +11696,7 @@ async function saveGestureEdge(select) {
       fd.append('weather_temperature_sensor', tile.weather_temperature_sensor || '');
       fd.append('weather_humidity_sensor', tile.weather_humidity_sensor || '');
       fd.append('weather_colored_icons', Number(tile.sensor_display_mode) === 1 ? '0' : '1');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
@@ -11138,9 +11720,21 @@ async function saveGestureEdge(select) {
       fd.append('flow_entities', tile.flow_entities || '');
       const bits = Number(tile.key_code) || 0;
       for (const [name, bit] of POWER_FLOW_OPTIONS) fd.append(name, (bits & bit) ? '1' : '0');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
     } else if (safeType === 31) {
       fd.append('buffer_level_entity', tile.sensor_entity || '');
       fd.append('sensor_entity', tile.sensor_entity || '');
+      fd.append('flow_entities', tile.flow_entities || '');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
+    } else if (safeType === 32) {
+      fd.append('dual_sensor1_entity', tile.sensor_entity || '');
+      fd.append('sensor_entity', tile.sensor_entity || '');
+      fd.append('dual_sensor2_entity', String(tile.flow_entities || '').split('\n')[0] || '');
+      fd.append('flow_entities', tile.flow_entities || '');
+      fd.append('dual_unit1', tile.sensor_unit || '');
+      fd.append('dual_unit2', tile.scene_alias || '');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
+    } else if (safeType === 33) {
       fd.append('flow_entities', tile.flow_entities || '');
     } else if (safeType === MEDIA_TILE_TYPE) {
       fd.append('media_entity', tile.sensor_entity || tile.media_entity || '');
@@ -11150,6 +11744,8 @@ async function saveGestureEdge(select) {
       fd.append('media_more', (mediaBits & 2) ? '1' : '0');
     } else if (safeType === 17) {
       fd.append('climate_entity', tile.sensor_entity || tile.climate_entity || '');
+      // What its header shows (types/climate/web_handler.cpp).
+      fd.append('climate_view', Number(tile.sensor_display_mode) === 1 ? '1' : '0');
       fd.append(
         'climate_slots_packed',
         (tile.sensor_gauge_min !== undefined &&
@@ -11166,6 +11762,7 @@ async function saveGestureEdge(select) {
       }
     } else if (safeType === 19) {
       fd.append('cover_entity', tile.sensor_entity || tile.cover_entity || '');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
       if (tile.popup_open_mode !== undefined && tile.popup_open_mode !== null) {
         fd.append('popup_open_mode', tile.popup_open_mode);
       }
@@ -11181,6 +11778,7 @@ async function saveGestureEdge(select) {
     } else if (safeType === 24 || safeType === 25 || safeType === 26 || safeType === 29) {
       const kind = devicePreviewKind(safeType);
       fd.append(kind + '_entity', tile.sensor_entity || tile[kind + '_entity'] || '');
+      fd.append('sensor_value_font', tile.sensor_value_font ?? 0);
       if (safeType === 26) fd.append('bar_orientation', Number(tile.bar_orientation) === 1 ? '1' : '0');
       if (safeType === 29) {
         fd.append('vacuum_layout', Number(tile.sensor_display_mode) === 1 ? '1' : '0');
@@ -12375,6 +12973,16 @@ async function saveGestureEdge(select) {
       } else {
         el.querySelectorAll(':scope > .buffer-tank-preview').forEach(node => node.remove());
       }
+      if (previewKind === 'dual_graph' && typeof applyDualGraphPreview === 'function') {
+        applyDualGraphPreview(el, tile, sensorMeta);
+      } else {
+        el.querySelectorAll(':scope > .dual-graph-preview').forEach(node => node.remove());
+      }
+      if (previewKind === 'energy_chart' && typeof applyEnergyChartPreview === 'function') {
+        applyEnergyChartPreview(el, tile);
+      } else {
+        el.querySelectorAll(':scope > .energy-chart-preview').forEach(node => node.remove());
+      }
       if (typeof applyTileRulesTint === 'function') {
         applyTileRulesTint(el, typeValue, tile.icon_colors, tile.sensor_entity || '', sensorMeta);
       }
@@ -12491,6 +13099,8 @@ async function saveGestureEdge(select) {
       });
       if (currentTileIndex !== -1 && currentTileTab) {
         restoreCurrentTileSelectionUi();
+        // A rules entity the panel just learned picks its section now (#192).
+        if (typeof syncIconColorFields === 'function') syncIconColorFields(currentTileTab);
       } else if (!isScreensaverTileTab(currentTileTab) && !pageFieldPicked()) {
         // A picked free page field is a selection too (user 2026-10-22: every
         // refresh jumped back to the last tile).
@@ -17395,7 +18005,7 @@ function maybeFillTitleFromSensor(tab) {
 
   function isSensorLookMode(mode) {
     const m = Number(mode);
-    return m >= 3 && m <= 14;
+    return m >= 3 && m <= 15;
   }
 
   function sensorLookValueInside(mode) {
@@ -17662,7 +18272,7 @@ function maybeFillTitleFromSensor(tab) {
     const value = sensorLookShownValue(el);
     const fraction = Number.isFinite(value) ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
     // A color bar colors every place of stripes, arcs and rings.
-    const bar = mode >= 5 ? sensorLookBar(el.dataset.lookRecord) : null;
+    const bar = (mode >= 5 && mode <= 14) ? sensorLookBar(el.dataset.lookRecord) : null;
     const tones = typeof el.sensorLookTones === 'function' ? el.sensorLookTones : null;
     const colorOf = (lit, place) => {
       if (bar && tones && typeof iconColorBarColor === 'function') {
@@ -17674,6 +18284,25 @@ function maybeFillTitleFromSensor(tab) {
     };
     let body = '';
     if (mode === 3 || mode === 4) body = sensorLookLevel(box, end, fraction, mode === 4, colorOf);
+    else if (mode === 15) {
+      const gClip = 'slg' + (++sensorLookClipSeq);
+      const base = Number.isFinite(value) ? fraction : 0.6;
+      const deltas = [-0.08, -0.05, -0.03, -0.06, -0.02, 0.03, 0.01, -0.01, 0];
+      const pts = deltas.map(d => Math.max(0.02, Math.min(0.98, base + d)));
+      const linePts = pts.map((p, i) => {
+        const px = (box.w * i) / (pts.length - 1);
+        const py = box.h * (1 - p);
+        return `${sensorLookNum(px)},${sensorLookNum(py)}`;
+      });
+      const areaD = `M 0 ${sensorLookNum(box.h)} L ${linePts.join(' L ')} L ${sensorLookNum(box.w)} ${sensorLookNum(box.h)} Z`;
+      const lineD = `M ${linePts.join(' L ')}`;
+      body = sensorLookLevel(box, end, fraction, true, colorOf) +
+        `<defs><clipPath id="${gClip}"><rect x="0" y="0" width="${sensorLookNum(box.w)}" height="${sensorLookNum(box.h)}" rx="${sensorLookNum(box.r)}"/></clipPath></defs>` +
+        `<g clip-path="url(#${gClip})">` +
+          `<path d="${areaD}" fill="#FFFFFF" fill-opacity="0.16"/>` +
+          `<path d="${lineD}" fill="none" stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</g>`;
+    }
     else if (mode === 5 || mode === 6) body = sensorLookStripes(box, m, fraction, mode === 6, colorOf);
     const arc = sensorLookArc(mode, box, m);
     const closed = mode >= 11;
@@ -17885,6 +18514,7 @@ function maybeFillTitleFromSensor(tab) {
   function sensorModeFromChoices(c) {
     if (c.layout === 1) return 2;
     if (c.layout === 4) return 1;
+    if (c.layout === 5) return 15;
     if (c.layout === 2) return 3 + (c.form ? 2 : 0) + (c.orientation ? 1 : 0);
     if (c.layout === 3) {
       if (c.ring) return (c.place ? 11 : 13) + (c.form ? 1 : 0);
@@ -17898,6 +18528,7 @@ function maybeFillTitleFromSensor(tab) {
     const c = {layout: 0, form: 0, orientation: 0, ring: 0, place: 1};
     if (mode === 1) c.layout = 4;
     else if (mode === 2) c.layout = 1;
+    else if (mode === 15) c.layout = 5;
     else if (mode >= 3 && mode <= 6) Object.assign(c, {layout: 2, form: mode >= 5 ? 1 : 0, orientation: (mode - 3) % 2});
     else if (mode >= 7 && mode <= 10) Object.assign(c, {layout: 3, form: mode >= 9 ? 1 : 0, place: (mode - 7) % 2});
     else if (mode === 11 || mode === 12) Object.assign(c, {layout: 3, ring: 1, form: mode - 11, place: 1});
@@ -17952,7 +18583,7 @@ function maybeFillTitleFromSensor(tab) {
       if (label) label.classList.toggle('hidden', !shown);
       document.getElementById(prefix + '_' + field + '_choices')?.classList.toggle('hidden', !shown);
     };
-    const bar = c.layout === 2, ring = c.layout === 3, gauge = c.layout === 4;
+    const bar = c.layout === 2, ring = c.layout === 3, gauge = c.layout === 4, barGraph = c.layout === 5;
     row('sensor_form', bar || ring);
     row('sensor_orientation', bar);
     row('sensor_ring', ring);
@@ -17968,7 +18599,7 @@ function maybeFillTitleFromSensor(tab) {
     if (gaugeOption) gaugeOption.hidden = layout.dataset?.gauge !== '1' && !gauge;
     // The range belongs to the gauge and every look; the arc, size and
     // offset to the gauge alone.
-    if (gaugeWrap) gaugeWrap.classList.toggle('hidden', !(bar || ring || gauge));
+    if (gaugeWrap) gaugeWrap.classList.toggle('hidden', !(bar || ring || gauge || barGraph));
     const shapeWrap = document.getElementById(prefix + '_sensor_gauge_shape_fields');
     if (shapeWrap) shapeWrap.classList.toggle('hidden', !gauge);
     // The value size everywhere: alone, in the head, inside an arc or ring
@@ -17992,6 +18623,10 @@ function maybeFillTitleFromSensor(tab) {
     if (unitEl) unitEl.value = data.sensor_unit || '';
     const decEl = document.getElementById(prefix + '_sensor_decimals');
     if (decEl) decEl.value = (data.sensor_decimals !== undefined && data.sensor_decimals >= 0) ? data.sensor_decimals : '';
+    const invEl = document.getElementById(prefix + '_sensor_invert_sign');
+    if (invEl) invEl.checked = Number(data.key_modifier) === 1;
+    const swEl = document.getElementById(prefix + '_sensor_popup_switch');
+    if (swEl) swEl.value = data.flow_entities || '';
     const fontEl = document.getElementById(prefix + '_sensor_value_font');
     if (fontEl) fontEl.value = (data.sensor_value_font !== undefined) ? String(data.sensor_value_font) : '0';
     const popupModeEl = document.getElementById(prefix + '_sensor_popup_open_mode');
@@ -18025,6 +18660,8 @@ function maybeFillTitleFromSensor(tab) {
     formData.append('sensor_entity', document.getElementById(prefix + '_sensor_entity')?.value || '');
     formData.append('sensor_unit', document.getElementById(prefix + '_sensor_unit')?.value || '');
     formData.append('sensor_decimals', document.getElementById(prefix + '_sensor_decimals')?.value || '');
+    formData.append('sensor_invert_sign', document.getElementById(prefix + '_sensor_invert_sign')?.checked ? '1' : '0');
+    formData.append('sensor_popup_switch', document.getElementById(prefix + '_sensor_popup_switch')?.value || '');
     formData.append('sensor_value_font', document.getElementById(prefix + '_sensor_value_font')?.value || '0');
     formData.append('popup_open_mode', document.getElementById(prefix + '_sensor_popup_open_mode')?.value || '1');
     formData.append('sensor_display_mode', document.getElementById(prefix + '_sensor_display_mode')?.value || '0');
@@ -18046,6 +18683,10 @@ function maybeFillTitleFromSensor(tab) {
     if (unitEl) unitEl.value = '';
     const decEl = document.getElementById(prefix + '_sensor_decimals');
     if (decEl) decEl.value = '';
+    const invEl = document.getElementById(prefix + '_sensor_invert_sign');
+    if (invEl) invEl.checked = false;
+    const swEl = document.getElementById(prefix + '_sensor_popup_switch');
+    if (swEl) swEl.value = '';
     const fontEl = document.getElementById(prefix + '_sensor_value_font');
     if (fontEl) fontEl.value = '0';
     const popupModeEl = document.getElementById(prefix + '_sensor_popup_open_mode');
@@ -18204,11 +18845,12 @@ function maybeFillTitleFromEnergy(tab) {
   // in Home Assistant's order; lines after the five pickers are kept.
   const POWER_FLOW_TILE_TYPE = 28;
   const POWER_FLOW_FIELDS = Object.freeze(['flow_pv_entity', 'flow_grid_entity', 'flow_battery_entity',
-    'flow_battery_charge_entity', 'flow_home_entity']);
+    'flow_battery_charge_entity', 'flow_home_entity', 'flow_grid_export_entity', 'flow_pv_secondary_entity',
+    'flow_daily_pv_entity', 'flow_daily_export_entity', 'flow_daily_import_entity', 'flow_daily_home_entity']);
   // key_code bits (tile_config.h kFlow*Bit); the card checkbox is the
   // inverse of the stored "no card" bit.
   const POWER_FLOW_OPTIONS = Object.freeze([['flow_header', 1], ['flow_no_card', 2], ['flow_grid_invert', 4],
-    ['flow_battery_invert', 8]]);
+    ['flow_battery_invert', 8], ['flow_extended', 16]]);
 
   function powerFlowLines(record) {
     return String(record || '').split('\n');
@@ -18230,7 +18872,19 @@ function maybeFillTitleFromEnergy(tab) {
     if (document.getElementById(tab + '_flow_card')?.checked === false) bits |= 2;
     if (document.getElementById(tab + '_flow_grid_invert')?.checked) bits |= 4;
     if (document.getElementById(tab + '_flow_battery_invert')?.checked) bits |= 8;
+    if (document.getElementById(tab + '_flow_extended')?.checked) bits |= 16;
     return bits;
+  }
+
+  function syncPowerFlowExtendedVisibility(tab) {
+    const on = !!document.getElementById(tab + '_flow_extended')?.checked;
+    const container = document.getElementById(tab + '_power_flow_fields');
+    const root = container ? container.closest('.tile-editor, .editor-panel, form, body') || document : document;
+    root.querySelectorAll('.flow-extended-only').forEach(el => {
+      if (el.querySelector('[id^="' + tab + '_flow_"]')) {
+        el.style.display = on ? '' : 'none';
+      }
+    });
   }
 
   function powerFlowSetOptions(tab, bits) {
@@ -18239,6 +18893,8 @@ function maybeFillTitleFromEnergy(tab) {
     set('flow_card', (bits & 2) === 0);
     set('flow_grid_invert', (bits & 4) !== 0);
     set('flow_battery_invert', (bits & 8) !== 0);
+    set('flow_extended', (bits & 16) !== 0);
+    syncPowerFlowExtendedVisibility(tab);
   }
 
   function loadPowerFlowFields(tab, data) {
@@ -18254,12 +18910,19 @@ function maybeFillTitleFromEnergy(tab) {
     // option fields.
     powerFlowSetOptions(tab, data && Object.prototype.hasOwnProperty.call(data, 'flow_header')
       ? powerFlowOptionBits(data) : (Number(data?.key_code) || 0));
+    const fontEl = document.getElementById(tab + '_flow_value_font');
+    if (fontEl) {
+      fontEl.value = (data?.sensor_value_font !== undefined && data?.sensor_value_font !== null)
+        ? String(data.sensor_value_font) : '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
   }
 
   function savePowerFlowFields(tab, formData) {
     formData.append('flow_entities', powerFlowRecordFromInputs(tab));
     const bits = powerFlowOptionsFromInputs(tab);
     for (const [name, bit] of POWER_FLOW_OPTIONS) formData.append(name, (bits & bit) ? '1' : '0');
+    formData.append('sensor_value_font', document.getElementById(tab + '_flow_value_font')?.value || '0');
   }
 
   function resetPowerFlowFields(tab) {
@@ -18270,6 +18933,11 @@ function maybeFillTitleFromEnergy(tab) {
       if (input) input.value = '';
     }
     powerFlowSetOptions(tab, 0);
+    const fontEl = document.getElementById(tab + '_flow_value_font');
+    if (fontEl) {
+      fontEl.value = '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
   }
 
   // "Show title and icon" with an empty title puts the type's name in, like
@@ -18388,12 +19056,12 @@ function maybeFillTitleFromEnergy(tab) {
     const pos = v => v > 0 ? v : 0;
     const solar = input.hasPv ? pos(input.pv) : 0;
     const gridIn = input.hasGrid ? pos(input.grid) : 0;
-    const gridOut = input.hasGrid ? pos(-input.grid) : 0;
+    const gridOut = input.hasGridExport ? pos(input.gridExport) : (input.hasGrid ? pos(-input.grid) : 0);
     const batOut = input.hasBattery ? pos(input.battery) : 0;
     const batIn = input.hasBattery ? pos(-input.battery) : 0;
-    const pvGrid = Math.min(solar, gridOut);
-    const batGrid = Math.min(batOut, gridOut - pvGrid);
-    const solarLeft = solar - pvGrid;
+    const pvGrid = input.hasGridExport ? (input.hasPv ? gridOut : 0) : Math.min(solar, gridOut);
+    const batGrid = input.hasGridExport ? 0 : Math.min(batOut, gridOut - pvGrid);
+    const solarLeft = pos(solar - pvGrid);
     const pvBattery = Math.min(solarLeft, batIn);
     const gridBattery = Math.min(gridIn, pos(batIn - pvBattery));
     const pvHome = solarLeft - pvBattery;
@@ -18409,7 +19077,7 @@ function maybeFillTitleFromEnergy(tab) {
         batHome: idle(batHome), batGrid: idle(gridToBattery ? gridBattery : batGrid) },
       gridToBattery,
       home: input.hasHome ? pos(input.home) : pvHome + gridHome + batHome,
-      homeKnown: input.hasHome || input.hasPv || input.hasGrid || input.hasBattery,
+      homeKnown: input.hasHome || input.hasPv || input.hasGrid || input.hasGridExport || input.hasBattery,
       homeSource,
     };
   }
@@ -18493,17 +19161,185 @@ function maybeFillTitleFromEnergy(tab) {
     if (!onCard) el.style.setProperty('--tile-border-tint', 'transparent');
 
     const lines = powerFlowLines(tile?.flow_entities);
-    const entity = { pv: lines[0] || '', grid: lines[1] || '', bat: lines[2] || '', charge: lines[3] || '', home: lines[4] || '' };
+    const entity = { pv: lines[0] || '', grid: lines[1] || '', bat: lines[2] || '', charge: lines[3] || '',
+      home: lines[4] || '', gridExport: lines[5] || '', pvSecondary: lines[6] || '',
+      dailyPv: lines[7] || '', dailyExport: lines[8] || '', dailyImport: lines[9] || '', dailyHome: lines[10] || '' };
     const values = meta?.values || {}, units = meta?.units || {}, icons = meta?.icons || {};
     const watts = id => {
       if (!id) return null;
       const n = powerFlowNumber(values[id]);
       return n === null ? null : n * powerFlowUnitFactor(units[id]);
     };
-    const pv = watts(entity.pv), grid = watts(entity.grid), bat = watts(entity.bat), home = watts(entity.home);
-    const input = { hasPv: pv !== null, hasGrid: grid !== null, hasBattery: bat !== null, hasHome: home !== null,
-      pv: pv || 0, grid: ((bits & 4) ? -1 : 1) * (grid || 0), battery: ((bits & 8) ? -1 : 1) * (bat || 0), home: home || 0 };
+    const pv = watts(entity.pv), pvSec = watts(entity.pvSecondary), grid = watts(entity.grid),
+      gridExp = watts(entity.gridExport), bat = watts(entity.bat), home = watts(entity.home);
+    const input = { hasPv: pv !== null, hasGrid: grid !== null, hasGridExport: !!entity.gridExport && gridExp !== null,
+      hasBattery: bat !== null, hasHome: home !== null,
+      pv: pv || 0, grid: ((bits & 4) ? -1 : 1) * (grid || 0), gridExport: gridExp || 0,
+      battery: ((bits & 8) ? -1 : 1) * (bat || 0), home: home || 0 };
     const flows = powerFlowCompute(input);
+
+    if ((bits & 16) !== 0) {
+      const light = panelLight();
+      const cardHex = String(rootStyle.getPropertyValue('--tile-card') || '').trim() || (light ? '#FFFFFF' : '#1A1A1A');
+      const idle = !light ? '#3C3C3C' : onCard ? '#DCDEE2' : '#CDD0D5';
+      const text = panelRoleHex('text', light ? '#1A1A1A' : '#FFFFFF');
+      const muted = light ? '#6B7280' : '#9CA3AF';
+      const labels = typeof POWER_FLOW_NODE_LABELS !== 'undefined' ? POWER_FLOW_NODE_LABELS
+        : { pv: 'PV', grid: 'Grid', home: 'Home', battery: 'Battery', shortExport: 'Export', shortImport: 'Import', shortHome: 'Home' };
+      const shown = { pv: !!entity.pv, grid: !!(entity.grid || entity.gridExport),
+        battery: !!(entity.bat || entity.charge), home: Object.values(entity).some(Boolean) };
+      const top = (bits & 1) ? 40 : 8;
+      const lblH = 24, edgeX = 22;
+      const availH = Math.max(80, height - top - lblH * 2 - 12);
+      const R = Math.max(shown.battery ? 28 : 36, Math.min(shown.battery ? 62 : 82,
+        shown.battery ? Math.min(availH * 0.19, (width - edgeX * 2) * 0.145)
+          : Math.min(availH * 0.275, (width - edgeX * 2) * 0.155)));
+      const ox = width * 0.5;
+      const pvY = top + lblH + R + 4;
+      const botY = height - lblH - R - 6;
+      const sideY = shown.battery ? (pvY + botY) * 0.5 : botY;
+      const pos = { pv: [ox, pvY], grid: [edgeX + R, sideY], home: [width - edgeX - R, sideY], battery: [ox, botY] };
+      const r = n => Math.round(n);
+      const makeCurve = (from, to, dir, laneY, stemDx) => {
+        const sx = from[0] + dir * stemDx;
+        const dy0 = Math.sqrt(Math.max(0, R * R - stemDx * stemDx));
+        const sy = from[1] + (laneY >= from[1] ? dy0 : -dy0);
+        const dy1 = laneY - to[1];
+        const dx1 = Math.sqrt(Math.max(0, R * R - dy1 * dy1));
+        const ex = to[0] - dir * dx1;
+        const sign = laneY >= sy ? 1 : -1;
+        const rad = Math.min(Math.abs(laneY - sy), Math.abs(ex - sx)) * 0.85;
+        const cx = sx + dir * rad, cy = laneY - sign * rad;
+        const d = 'M' + r(sx) + ' ' + r(sy) + ' L' + r(sx) + ' ' + r(cy) +
+          ' A' + r(rad) + ' ' + r(rad) + ' 0 0 ' + ((dir > 0) === (sign > 0) ? 0 : 1) + ' ' + r(cx) + ' ' + r(laneY) +
+          ' L' + r(ex) + ' ' + r(laneY);
+        const midX = cx + (dir > 0 ? -1 : 1) * rad * 0.707;
+        const midY = cy + (sign > 0 ? 1 : -1) * rad * 0.707;
+        return { d, mid: [midX, midY] };
+      };
+      const ghDy = R * 0.24, ghDx = Math.sqrt(Math.max(0, R * R - ghDy * ghDy));
+      const stem = R * 0.24, upperLane = sideY - R * 0.14, lowerLane = sideY + R * 0.42;
+      const paths = {
+        gridHome: { d: 'M' + r(pos.grid[0] + ghDx) + ' ' + r(sideY + ghDy) + ' L' + r(pos.home[0] - ghDx) + ' ' + r(sideY + ghDy),
+          mid: [ox, sideY + ghDy] },
+        pvBattery: { d: 'M' + r(ox) + ' ' + r(pvY + R) + ' L' + r(ox) + ' ' + r(botY - R), mid: [ox, (pvY + botY) * 0.5] },
+        pvHome: makeCurve(pos.pv, pos.home, 1, upperLane, stem),
+        pvGrid: makeCurve(pos.pv, pos.grid, -1, upperLane, stem),
+        batHome: makeCurve(pos.battery, pos.home, 1, lowerLane, stem),
+        batGrid: makeCurve(pos.battery, pos.grid, -1, lowerLane, stem),
+      };
+      const lineShown = { gridHome: shown.grid, pvBattery: shown.pv && shown.battery, pvHome: shown.pv,
+        pvGrid: shown.pv && shown.grid, batHome: shown.battery, batGrid: shown.battery && shown.grid };
+      const lineCol = { gridHome: POWER_FLOW_COLORS.grid, pvBattery: POWER_FLOW_COLORS.pv,
+        pvHome: POWER_FLOW_COLORS.pv, pvGrid: POWER_FLOW_COLORS.gridReturn,
+        batHome: POWER_FLOW_COLORS.batteryOut, batGrid: flows.gridToBattery ? POWER_FLOW_COLORS.grid : POWER_FLOW_COLORS.batteryOut };
+      let svg = '', html = '';
+      for (const pass of [false, true]) {
+        for (const name of Object.keys(paths)) {
+          const isLive = lineShown[name] && flows.watts[name] > 0;
+          if (!lineShown[name] || isLive !== pass) continue;
+          svg += '<path d="' + paths[name].d + '" fill="none" stroke="' + (pass ? lineCol[name] : idle) +
+            '" stroke-width="3" stroke-linecap="round"/>';
+          if (pass) {
+            svg += '<circle cx="' + r(paths[name].mid[0]) + '" cy="' + r(paths[name].mid[1]) + '" r="6" fill="' + lineCol[name] + '"/>';
+          }
+        }
+      }
+      const fmtP = (known, w, pre = '') => {
+        if (!known) return pre + '--';
+        const p = powerFlowPower(w);
+        return pre + p[0] + ' ' + p[1];
+      };
+      const fontChoiceMap = { 1: 20, 2: 24, 3: 32, 4: 40, 5: 28 };
+      const valPx = fontChoiceMap[Number(tile?.sensor_value_font)] || Math.max(13, Math.round(R * 0.27));
+      const iconPx = Math.max(18, Math.round(R * 0.42));
+      const capPx = 14;
+      const drawRing = (c, borderCol, caption, capAbove, innerHtml) => {
+        svg += '<circle cx="' + r(c[0]) + '" cy="' + r(c[1]) + '" r="' + r(R) + '" fill="' + cardHex +
+          '" stroke="' + borderCol + '" stroke-width="4"/>';
+        html += '<div style="position:absolute;left:' + r(c[0] - R) + 'px;top:' + r(c[1] - R) + 'px;width:' + r(2 * R) +
+          'px;height:' + r(2 * R) + 'px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:' +
+          text + ';font-size:' + valPx + 'px;line-height:1.1">' + innerHtml + '</div>';
+        const capTop = capAbove ? (c[1] - R - capPx - 6) : (c[1] + R + 4);
+        html += '<div style="position:absolute;left:' + r(c[0] - R - 12) + 'px;top:' + r(capTop) + 'px;width:' +
+          r(2 * R + 24) + 'px;text-align:center;font-size:' + capPx + 'px;color:' + muted + '">' + escapeHtml(caption) + '</div>';
+      };
+      if (shown.pv) {
+        const inner = (entity.pvSecondary ? '<div>' + escapeHtml(fmtP(pvSec !== null, pvSec)) + '</div>' : '') +
+          '<i class="mdi mdi-solar-power" style="font-size:' + iconPx + 'px;line-height:1"></i>' +
+          '<div>' + escapeHtml(fmtP(input.hasPv, pv)) + '</div>';
+        drawRing(pos.pv, POWER_FLOW_COLORS.pv, labels.pv, true, inner);
+      }
+      if (shown.grid) {
+        const inner = '<i class="mdi mdi-transmission-tower" style="font-size:' + iconPx + 'px;line-height:1"></i>' +
+          (entity.gridExport
+            ? '<div style="color:' + POWER_FLOW_COLORS.gridReturn + '">' + escapeHtml(fmtP(input.hasGridExport, gridExp, '\u2190 ')) + '</div>' +
+              '<div style="color:' + POWER_FLOW_COLORS.grid + '">' + escapeHtml(fmtP(input.hasGrid, Math.max(0, input.grid), '\u2192 ')) + '</div>'
+            : '<div style="color:' + (input.hasGrid && input.grid <= -POWER_FLOW_IDLE_WATTS ? POWER_FLOW_COLORS.gridReturn : POWER_FLOW_COLORS.grid) + '">' +
+              escapeHtml(fmtP(input.hasGrid, input.grid, input.grid <= -POWER_FLOW_IDLE_WATTS ? '\u2190 ' : '\u2192 ')) + '</div>');
+        drawRing(pos.grid, POWER_FLOW_COLORS.grid, labels.grid, false, inner);
+      }
+      if (shown.home) {
+        const homeKnown = entity.home ? input.hasHome : flows.homeKnown;
+        const inner = '<i class="mdi mdi-home" style="font-size:' + iconPx + 'px;line-height:1"></i>' +
+          '<div>' + escapeHtml(fmtP(homeKnown, flows.home)) + '</div>';
+        drawRing(pos.home, POWER_FLOW_COLORS.grid, labels.home, false, inner);
+        // Proportional PV share arc on Home ring
+        const totH = flows.watts.pvHome + flows.watts.gridHome + flows.watts.batHome;
+        if (totH >= POWER_FLOW_IDLE_WATTS && flows.watts.pvHome > 0) {
+          const share = Math.min(0.999, flows.watts.pvHome / totH);
+          const halfA = share * Math.PI;
+          const x1 = pos.home[0] + R * Math.cos(-halfA), y1 = pos.home[1] + R * Math.sin(-halfA);
+          const x2 = pos.home[0] + R * Math.cos(halfA), y2 = pos.home[1] + R * Math.sin(halfA);
+          svg += '<path d="M' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' A' + r(R) + ' ' + r(R) + ' 0 ' +
+            (share > 0.5 ? 1 : 0) + ' 1 ' + x2.toFixed(1) + ' ' + y2.toFixed(1) + '" fill="none" stroke="' +
+            POWER_FLOW_COLORS.pv + '" stroke-width="4"/>';
+        }
+      }
+      if (shown.battery) {
+        const charge = powerFlowNumber(values[entity.charge]);
+        const inner = '<i class="mdi mdi-battery" style="font-size:' + iconPx + 'px;line-height:1"></i>' +
+          '<div>' + escapeHtml(fmtP(input.hasBattery, bat)) + '</div>' +
+          (entity.charge ? '<div style="color:' + muted + '">' + (charge !== null ? escapeHtml(formatLocalizedNumber(charge, 0) + '%') : '--') + '</div>' : '');
+        drawRing(pos.battery, POWER_FLOW_COLORS.batteryOut, labels.battery, false, inner);
+      }
+      if ((bits & 1) && tile?.title) {
+        html += '<div style="position:absolute;left:20px;top:14px;width:' + r(width - 40) +
+          'px;font-size:' + L.valuePx + 'px;color:' + text + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
+          escapeHtml(tile.title) + '</div>';
+      }
+      // Optional daily energy totals in top-left (PV, Export) and top-right (Import, Home) corners.
+      const fmtKwh = id => {
+        if (!id) return null;
+        const n = powerFlowNumber(values[id]);
+        if (n === null) return '--';
+        const u = String(units[id] || '').trim();
+        const kwh = /^wh$/i.test(u) ? n / 1000 : n;
+        return formatLocalizedNumber(kwh, 1) + ' kWh';
+      };
+      const cornerW = Math.max(96, r(ox - R - edgeX - 8));
+      const cornerTop = r(top + 10);
+      const dailyValPx = fontChoiceMap[Number(tile?.sensor_value_font)] || 24;
+      const dailyStep = Math.round(dailyValPx * 2.2 + 34);
+      const drawDailyBlock = (x, y, align, color, titleText, valText) => {
+        html += '<div style="position:absolute;left:' + r(x) + 'px;top:' + r(y) + 'px;width:' + cornerW +
+          'px;text-align:' + align + ';line-height:1.18">' +
+          '<div style="font-size:15px;color:' + color + ';opacity:0.9">' + escapeHtml(titleText) + '</div>' +
+          '<div style="font-size:' + dailyValPx + 'px;font-weight:600;color:' + text + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
+          escapeHtml(valText) + '</div></div>';
+      };
+      let ly = cornerTop;
+      if (entity.dailyPv) { drawDailyBlock(edgeX, ly, 'left', POWER_FLOW_COLORS.pv, labels.pv, fmtKwh(entity.dailyPv)); ly += dailyStep; }
+      if (entity.dailyExport) { drawDailyBlock(edgeX, ly, 'left', POWER_FLOW_COLORS.gridReturn, labels.shortExport || 'Export', fmtKwh(entity.dailyExport)); }
+      let ry = cornerTop;
+      if (entity.dailyImport) { drawDailyBlock(width - edgeX - cornerW, ry, 'right', POWER_FLOW_COLORS.grid, labels.shortImport || 'Import', fmtKwh(entity.dailyImport)); ry += dailyStep; }
+      if (entity.dailyHome) { drawDailyBlock(width - edgeX - cornerW, ry, 'right', muted, labels.shortHome || labels.home, fmtKwh(entity.dailyHome)); }
+      el.insertAdjacentHTML('afterbegin', '<div class="power-flow-preview" style="position:absolute;left:0;top:0;width:' +
+        width.toFixed(2) + 'px;height:' + height.toFixed(2) + 'px;transform:scale(' + scale + ');transform-origin:0 0;' +
+        'pointer-events:none"><svg width="' + width.toFixed(2) + '" height="' + height.toFixed(2) +
+        '" style="position:absolute;left:0;top:0">' + svg + '</svg>' + html + '</div>');
+      return;
+    }
 
     const l = powerFlowLayout(width, height, L, (bits & 1) ? 2 * L.ring - L.insetY : 0);
     const light = panelLight();
@@ -18581,9 +19417,12 @@ function maybeFillTitleFromEnergy(tab) {
         '"></i>';
     };
     // `parts`: the amount and its unit ('' for none).
+    const fontChoiceMap = { 1: 20, 2: 24, 3: 32, 4: 40, 5: 28 };
+    const valFontPx = fontChoiceMap[Number(tile?.sensor_value_font)] || L.valuePx;
+    const valLinePx = Math.round(valFontPx * 1.22);
     const label = (x, w, cy, parts, align) => {
-      html += '<div style="position:absolute;left:' + r(x) + 'px;top:' + r(cy - L.valueLine / 2) + 'px;width:' + r(w) +
-        'px;height:' + L.valueLine + 'px;line-height:' + L.valueLine + 'px;font-size:' + L.valuePx + 'px;text-align:' +
+      html += '<div style="position:absolute;left:' + r(x) + 'px;top:' + r(cy - valLinePx / 2) + 'px;width:' + r(w) +
+        'px;height:' + valLinePx + 'px;line-height:' + valLinePx + 'px;font-size:' + valFontPx + 'px;text-align:' +
         align + ';color:' + text + ';white-space:nowrap;overflow:hidden">' + escapeHtml(parts[0]) +
         (parts[1] ? '<span class="tile-unit">' + escapeHtml(parts[1]) + '</span>' : '') + '</div>';
     };
@@ -18668,6 +19507,12 @@ function maybeFillTitleFromEnergy(tab) {
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = lines[i] || '';
     });
+    const fontEl = document.getElementById(tab + '_buffer_tank_value_font');
+    if (fontEl) {
+      fontEl.value = (data?.sensor_value_font !== undefined && data?.sensor_value_font !== null)
+        ? String(data.sensor_value_font) : '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
   }
 
   function saveBufferTankFields(tab, formData) {
@@ -18675,6 +19520,7 @@ function maybeFillTitleFromEnergy(tab) {
     formData.append('buffer_level_entity', level);
     formData.append('sensor_entity', level);
     formData.append('flow_entities', bufferTankRecordFromInputs(tab));
+    formData.append('sensor_value_font', document.getElementById(tab + '_buffer_tank_value_font')?.value || '0');
   }
 
   function resetBufferTankFields(tab) {
@@ -18683,6 +19529,11 @@ function maybeFillTitleFromEnergy(tab) {
     for (const field of BUFFER_TANK_TEMP_FIELDS) {
       const input = document.getElementById(tab + '_' + field);
       if (input) input.value = '';
+    }
+    const fontEl = document.getElementById(tab + '_buffer_tank_value_font');
+    if (fontEl) {
+      fontEl.value = '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
     }
   }
 
@@ -18735,7 +19586,9 @@ function maybeFillTitleFromEnergy(tab) {
     const tempEntities = bufferTankLines(tile?.flow_entities || '').filter(Boolean).slice(0, 4);
     const count = tempEntities.length || 3;
     const dotSize = px(16);
-    const tempFs = px(compact ? 28 : 32);
+    const fontMap = { 1: 20, 2: 24, 3: 32, 4: 40, 5: 28 };
+    const tempPx = fontMap[Number(tile?.sensor_value_font)] || (compact ? 28 : 32);
+    const tempFs = px(tempPx);
     const dotGap = px(10);
     const rows = [];
     const activeColors = [];
@@ -18768,6 +19621,209 @@ function maybeFillTitleFromEnergy(tab) {
         '<div style="display:flex;flex-direction:column;justify-content:space-around;flex:1;min-width:0;">' +
           rows.join('') +
         '</div>' +
+      '</div>';
+    el.appendChild(wrap);
+  }
+  // Dual-axis 24h sensor graph tile (types/dual_graph): two sensors plotted
+  // together with independent Y-axes and colored live value badges.
+  const DUAL_GRAPH_TILE_TYPE = 32;
+
+  function loadDualGraphFields(tab, data) {
+    const s1 = document.getElementById(tab + '_dual_sensor1_entity');
+    if (s1) s1.value = String(data?.sensor_entity || '');
+    const s2 = document.getElementById(tab + '_dual_sensor2_entity');
+    if (s2) s2.value = String(data?.flow_entities || '').split('\n')[0] || '';
+    const u1 = document.getElementById(tab + '_dual_unit1');
+    if (u1) u1.value = String(data?.sensor_unit || '');
+    const u2 = document.getElementById(tab + '_dual_unit2');
+    if (u2) u2.value = String(data?.scene_alias || '');
+    const fontEl = document.getElementById(tab + '_dual_value_font');
+    if (fontEl) {
+      fontEl.value = (data?.sensor_value_font !== undefined && data?.sensor_value_font !== null)
+        ? String(data.sensor_value_font) : '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
+  }
+
+  function saveDualGraphFields(tab, formData) {
+    const s1 = String(document.getElementById(tab + '_dual_sensor1_entity')?.value || '').trim();
+    const s2 = String(document.getElementById(tab + '_dual_sensor2_entity')?.value || '').trim();
+    const u1 = String(document.getElementById(tab + '_dual_unit1')?.value || '').trim();
+    const u2 = String(document.getElementById(tab + '_dual_unit2')?.value || '').trim();
+    formData.append('dual_sensor1_entity', s1);
+    formData.append('sensor_entity', s1);
+    formData.append('dual_sensor2_entity', s2);
+    formData.append('flow_entities', s2);
+    formData.append('dual_unit1', u1);
+    formData.append('sensor_unit', u1);
+    formData.append('dual_unit2', u2);
+    formData.append('sensor_value_font', document.getElementById(tab + '_dual_value_font')?.value || '0');
+  }
+
+  function resetDualGraphFields(tab) {
+    for (const id of ['_dual_sensor1_entity', '_dual_sensor2_entity', '_dual_unit1', '_dual_unit2']) {
+      const el = document.getElementById(tab + id);
+      if (el) el.value = '';
+    }
+    const fontEl = document.getElementById(tab + '_dual_value_font');
+    if (fontEl) {
+      fontEl.value = '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
+  }
+
+  function dualGraphFmtVal(entityId, unit, meta) {
+    const raw = entityId && meta?.values ? meta.values[entityId] : null;
+    if (raw === null || raw === undefined || raw === '' || raw === 'unknown' || raw === 'unavailable') {
+      return '--' + (unit ? ' ' + unit : '');
+    }
+    const n = Number(String(raw).replace(',', '.'));
+    const txt = Number.isFinite(n) ? (Math.abs(n) >= 100 ? String(Math.round(n)) : n.toFixed(1).replace('.', ',')) : String(raw);
+    return txt + (unit ? ' ' + unit : '');
+  }
+
+  function applyDualGraphPreview(el, tile, meta) {
+    if (!el) return;
+    el.querySelectorAll(':scope > .tile-icon, :scope > .tile-title, :scope > .tile-value, :scope > .dual-graph-preview')
+      .forEach((node) => node.remove());
+    const rootStyle = getComputedStyle(el.isConnected ? el : document.documentElement);
+    const scale = parseFloat(rootStyle.getPropertyValue('--radius-preview-scale')) || 0.45;
+    const px = (v) => (v * scale).toFixed(1) + 'px';
+
+    const title = String(tile?.title || '').trim() || 'Dual-Graph';
+    const s1 = String(tile?.sensor_entity || '').trim();
+    const s2 = String(tile?.flow_entities || '').split('\n')[0]?.trim() || '';
+    const u1 = String(tile?.sensor_unit || '').trim() || (s1 && meta?.units?.[s1]) || '';
+    const u2 = String(tile?.scene_alias || '').trim() || (s2 && meta?.units?.[s2]) || '';
+    const v1 = dualGraphFmtVal(s1, u1, meta);
+    const v2 = dualGraphFmtVal(s2, u2, meta);
+
+    const fontMap = { 1: 20, 2: 24, 3: 32, 4: 40, 5: 28 };
+    const valFs = px(fontMap[Number(tile?.sensor_value_font)] || 24);
+    const dotSz = px(10);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'dual-graph-preview';
+    wrap.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;padding:' +
+      px(14) + ' ' + px(16) + ';box-sizing:border-box;text-align:left;pointer-events:none;overflow:hidden;';
+    wrap.innerHTML =
+      '<div style="font-size:' + px(22) + ';opacity:0.75;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(title) + '</div>' +
+      '<div style="display:flex;align-items:center;gap:' + px(14) + ';margin-top:' + px(4) + ';margin-bottom:' + px(8) + ';flex-wrap:nowrap;overflow:hidden;">' +
+        '<span style="display:inline-flex;align-items:center;gap:' + px(6) + ';font-size:' + valFs + ';color:#FF8A3D;white-space:nowrap;">' +
+          '<span style="width:' + dotSz + ';height:' + dotSz + ';border-radius:50%;background:#FF8A3D;display:inline-block;"></span>' + escapeHtml(v1) +
+        '</span>' +
+        '<span style="display:inline-flex;align-items:center;gap:' + px(6) + ';font-size:' + valFs + ';color:#38BDF8;white-space:nowrap;">' +
+          '<span style="width:' + dotSz + ';height:' + dotSz + ';border-radius:50%;background:#38BDF8;display:inline-block;"></span>' + escapeHtml(v2) +
+        '</span>' +
+      '</div>' +
+      '<div style="flex:1;min-height:0;position:relative;border-radius:' + px(12) + ';background:rgba(255,255,255,0.04);overflow:hidden;">' +
+        '<svg viewBox="0 0 200 90" preserveAspectRatio="none" style="width:100%;height:100%;display:block;">' +
+          '<line x1="0" y1="22" x2="200" y2="22" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>' +
+          '<line x1="0" y1="45" x2="200" y2="45" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>' +
+          '<line x1="0" y1="68" x2="200" y2="68" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>' +
+          '<path d="M 0 65 Q 35 55, 70 30 T 140 42 T 200 28" fill="none" stroke="#FF8A3D" stroke-width="3" stroke-linecap="round"/>' +
+          '<path d="M 0 32 Q 40 42, 80 62 T 150 48 T 200 58" fill="none" stroke="#38BDF8" stroke-width="3" stroke-linecap="round"/>' +
+        '</svg>' +
+      '</div>';
+    el.appendChild(wrap);
+  }
+  // HA-style stacked hourly energy bar chart tile (types/energy_chart):
+  // grid import (blue) + solar self-consumption (amber) stacked above 0,
+  // grid export (purple) below 0.
+  const ENERGY_CHART_TILE_TYPE = 33;
+  const ENERGY_CHART_FIELDS = Object.freeze([
+    'energy_chart_grid_in',
+    'energy_chart_grid_out',
+    'energy_chart_pv',
+  ]);
+
+  function energyChartRecordFromInputs(tab) {
+    const lines = ENERGY_CHART_FIELDS.map(
+      (field) => String(document.getElementById(tab + '_' + field)?.value || '').trim()
+    );
+    while (lines.length && !lines[lines.length - 1]) lines.pop();
+    return lines.join('\n');
+  }
+
+  function loadEnergyChartFields(tab, data) {
+    const lines = String(data?.flow_entities || '').split('\n');
+    ENERGY_CHART_FIELDS.forEach((field, i) => {
+      const input = document.getElementById(tab + '_' + field);
+      if (input) input.value = lines[i] || '';
+    });
+  }
+
+  function saveEnergyChartFields(tab, formData) {
+    ENERGY_CHART_FIELDS.forEach((field) => {
+      formData.append(field, String(document.getElementById(tab + '_' + field)?.value || '').trim());
+    });
+    formData.append('flow_entities', energyChartRecordFromInputs(tab));
+  }
+
+  function resetEnergyChartFields(tab) {
+    for (const field of ENERGY_CHART_FIELDS) {
+      const input = document.getElementById(tab + '_' + field);
+      if (input) input.value = '';
+    }
+  }
+
+  function applyEnergyChartPreview(el, tile) {
+    if (!el) return;
+    el.querySelectorAll(':scope > .tile-icon, :scope > .tile-title, :scope > .tile-value, :scope > .energy-chart-preview')
+      .forEach((node) => node.remove());
+    const rootStyle = getComputedStyle(el.isConnected ? el : document.documentElement);
+    const scale = parseFloat(rootStyle.getPropertyValue('--radius-preview-scale')) || 0.45;
+    const px = (v) => (v * scale).toFixed(1) + 'px';
+
+    const title = String(tile?.title || '').trim() || 'Strom';
+    // Sample hourly profile matching HA Energy chart look
+    const bars = [
+      [0.35, 0, 0], [0.42, 0, 0], [0.36, 0, 0], [0.35, 0, 0],
+      [0.38, 0, 0], [0.55, 0, 0], [0.70, 0, 0], [0.85, 0, 0],
+      [0.90, 0.05, 0.04], [2.45, 0.30, 0.22], [1.55, 0.32, 0.25], [0.80, 0.45, 0.35]
+    ];
+    const zeroY = 76;
+    const scaleY = 22;
+    let svgBars = '';
+    for (let i = 0; i < bars.length; i++) {
+      const [gridIn, pvSelf, gridOut] = bars[i];
+      const x = 18 + i * 9.5;
+      const w = 6.8;
+      const pvH = pvSelf * scaleY;
+      const gH = gridIn * scaleY;
+      const expH = gridOut * scaleY;
+      if (pvH > 0.5) {
+        svgBars += `<rect x="${x}" y="${(zeroY - pvH).toFixed(1)}" width="${w}" height="${pvH.toFixed(1)}" rx="1.5" fill="rgba(217,119,6,0.75)" stroke="#F59E0B" stroke-width="0.9"/>`;
+      }
+      if (gH > 0.5) {
+        svgBars += `<rect x="${x}" y="${(zeroY - pvH - gH).toFixed(1)}" width="${w}" height="${gH.toFixed(1)}" rx="2" fill="rgba(43,108,176,0.70)" stroke="#63B3ED" stroke-width="0.9"/>`;
+      }
+      if (expH > 0.5) {
+        svgBars += `<rect x="${x}" y="${zeroY}" width="${w}" height="${expH.toFixed(1)}" rx="2" fill="rgba(107,70,193,0.70)" stroke="#B794F4" stroke-width="0.9"/>`;
+      }
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = 'energy-chart-preview';
+    wrap.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;padding:' +
+      px(14) + ' ' + px(16) + ';box-sizing:border-box;text-align:left;pointer-events:none;overflow:hidden;';
+    wrap.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:' + px(4) + ';">' +
+        '<span style="font-size:' + px(24) + ';opacity:0.9;">' + escapeHtml(title) + '</span>' +
+        '<span style="font-size:' + px(16) + ';opacity:0.65;">kWh</span>' +
+      '</div>' +
+      '<div style="flex:1;min-height:0;position:relative;">' +
+        '<svg viewBox="0 0 250 100" preserveAspectRatio="none" style="width:100%;height:100%;display:block;">' +
+          '<line x1="16" y1="20" x2="246" y2="20" stroke="rgba(255,255,255,0.08)" stroke-width="0.8"/>' +
+          '<line x1="16" y1="48" x2="246" y2="48" stroke="rgba(255,255,255,0.08)" stroke-width="0.8"/>' +
+          '<line x1="16" y1="76" x2="246" y2="76" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>' +
+          svgBars +
+        '</svg>' +
+      '</div>' +
+      '<div style="display:flex;gap:' + px(12) + ';font-size:' + px(14) + ';opacity:0.8;margin-top:' + px(4) + ';justify-content:center;">' +
+        '<span><span style="color:#63B3ED;">●</span> Netz</span>' +
+        '<span><span style="color:#F59E0B;">●</span> PV</span>' +
+        '<span><span style="color:#B794F4;">●</span> Einspeis.</span>' +
       '</div>';
     el.appendChild(wrap);
   }
@@ -18842,6 +19898,12 @@ function maybeFillTitleFromWeather(tab) {
     if (popupModeEl) popupModeEl.value = (data.popup_open_mode !== undefined) ? String(data.popup_open_mode) : '1';
     const colored = document.getElementById(prefix + '_weather_colored_icons');
     if (colored) colored.checked = data?.weather_colored_icons !== undefined ? !['0', 'false'].includes(String(data.weather_colored_icons)) : Number(data?.sensor_display_mode) !== 1;
+    const fontEl = document.getElementById(prefix + '_weather_value_font');
+    if (fontEl) {
+      fontEl.value = (data?.sensor_value_font !== undefined && data?.sensor_value_font !== null)
+        ? String(data.sensor_value_font) : '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
     maybeFillTitleFromWeather(tab);
   }
 
@@ -18855,6 +19917,7 @@ function maybeFillTitleFromWeather(tab) {
     formData.append('popup_open_mode', document.getElementById(prefix + '_weather_popup_open_mode')?.value || '1');
     const colored = document.getElementById(prefix + '_weather_colored_icons');
     if (colored) formData.append('weather_colored_icons', colored.checked ? '1' : '0');
+    formData.append('sensor_value_font', document.getElementById(prefix + '_weather_value_font')?.value || '0');
   }
 
   function resetWeatherFields(tab) {
@@ -18870,6 +19933,11 @@ function maybeFillTitleFromWeather(tab) {
     if (popupModeEl) popupModeEl.value = '1';
     const colored = document.getElementById(prefix + '_weather_colored_icons');
     if (colored) colored.checked = true;
+    const fontEl = document.getElementById(prefix + '_weather_value_font');
+    if (fontEl) {
+      fontEl.value = '0';
+      if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
+    }
   }
 
   // --- Tile preview -------------------------------------------------------
@@ -19139,7 +20207,10 @@ function maybeFillTitleFromWeather(tab) {
     const at = (left, top) => 'left:' + (left - 3).toFixed(2) + 'px;top:' + (top - 3).toFixed(2) + 'px;';
 
     // Condition | temperature.
-    const valueFont = font(L.value);
+    const weatherFontPxMap = { 1: 20, 2: 24, 5: 28, 3: 32, 4: 40 };
+    const chosenPx = weatherFontPxMap[Number(tile?.sensor_value_font)] || 0;
+    const valueSpec = chosenPx ? { px: chosenPx, line: Math.round(chosenPx * 1.25), base: Math.round(chosenPx * 0.22) } : L.value;
+    const valueFont = font(valueSpec);
     const hasTemp = !!state && state.temperature !== null;
     let tempText = hasTemp ? weatherPreviewTemp(state.temperature) + (state.unit ? ' ' + state.unit : '') : '--';
     if (state?.humidity) tempText += ' \u00B7 ' + state.humidity;
@@ -20079,6 +21150,8 @@ function maybeFillTitleFromSwitch(tab) {
     if (popupModeEl) {
       popupModeEl.value = (data.popup_open_mode !== undefined) ? String(data.popup_open_mode) : '1';
     }
+    const popupOnlyEl = document.getElementById(prefix + '_switch_popup_only');
+    if (popupOnlyEl) popupOnlyEl.checked = Number(data.sensor_display_mode) === 1;
     syncSwitchChoices(tab);
     maybeFillTitleFromSwitch(tab);
   }
@@ -20092,6 +21165,7 @@ function maybeFillTitleFromSwitch(tab) {
     formData.append('bar_orientation', document.getElementById(prefix + '_switch_orientation')?.value === '1' ? '1' : '0');
     formData.append('sensor_value_font', switchValueFont(document.getElementById(prefix + '_switch_value_font')?.value));
     formData.append('popup_open_mode', document.getElementById(prefix + '_switch_popup_open_mode')?.value || '1');
+    formData.append('switch_popup_only', document.getElementById(prefix + '_switch_popup_only')?.checked ? '1' : '0');
   }
 
   function resetSwitchFields(tab) {
@@ -20107,6 +21181,8 @@ function maybeFillTitleFromSwitch(tab) {
     if (fontEl) fontEl.value = '0';
     const popupModeEl = document.getElementById(prefix + '_switch_popup_open_mode');
     if (popupModeEl) popupModeEl.value = '1';
+    const popupOnlyEl = document.getElementById(prefix + '_switch_popup_only');
+    if (popupOnlyEl) popupOnlyEl.checked = false;
     syncSwitchChoices(tab);
   }
 
@@ -24176,7 +25252,7 @@ function maybeFillTitleFromMedia(tab) {
 
   function cameraEvery(value) {
     const seconds = Math.round(Number(value));
-    return seconds >= 3 && seconds <= 60 ? seconds : 10;
+    return seconds >= 3 && seconds <= 43200 ? seconds : 10;
   }
 
   function cameraTransparency(value) {

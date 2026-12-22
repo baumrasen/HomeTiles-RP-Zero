@@ -406,8 +406,10 @@ static constexpr size_t kFlowEntityLinesMax = 12;
 // The types that keep Tile::flow_entities. A Camera tile's record is its list
 // of entries (types/camera/camera_entries.h).
 static constexpr bool tileKeepsFlowEntities(int type) {
-  return type == TILE_POWER_FLOW || type == TILE_VACUUM || type == TILE_CAMERA ||
-         type == TILE_BUFFER_TANK;
+  return type == TILE_SENSOR || type == TILE_POWER_FLOW || type == TILE_VACUUM || type == TILE_CAMERA ||
+         type == TILE_BUFFER_TANK ||
+         type == TILE_DUAL_GRAPH ||
+         type == TILE_ENERGY_CHART;
 }
 
 static inline void normalizeFlowEntities(Tile& tile) {
@@ -417,6 +419,13 @@ static inline void normalizeFlowEntities(Tile& tile) {
   }
   if (tile.type == TILE_CAMERA) {
     tile.flow_entities = camera_entries::normalize(tile.flow_entities.c_str()).c_str();
+    return;
+  }
+  if (tile.type == TILE_SENSOR) {
+    // Optional linked switch entity for the sensor popup (first line only).
+    String line;
+    for (const char* c = tile.flow_entities.c_str(); *c && *c != '\n'; ++c) line += *c;
+    tile.flow_entities = normalizeWeatherSensorEntity(line);
     return;
   }
   if (tile.type == TILE_VACUUM) {
@@ -472,7 +481,8 @@ static constexpr uint8_t kFlowHeaderBit = 0x01;
 static constexpr uint8_t kFlowNoCardBit = 0x02;
 static constexpr uint8_t kFlowGridInvertBit = 0x04;
 static constexpr uint8_t kFlowBatteryInvertBit = 0x08;
-static constexpr uint8_t kFlowOptionBits = 0x0F;
+static constexpr uint8_t kFlowExtendedBit = 0x10;
+static constexpr uint8_t kFlowOptionBits = 0x1F;
 
 static inline bool powerFlowOption(const Tile& tile, uint8_t bit) {
   return tile.type == TILE_POWER_FLOW && (tile.key_code & bit) != 0;
@@ -554,6 +564,18 @@ static constexpr uint8_t CLIMATE_TILE_MAX_GRID_CELLS =
 // in sensor_display_mode, which the Climate tile does not use otherwise.
 static inline bool climateTileShowsValue(const Tile& tile) {
   return tile.type == TILE_CLIMATE && tile.sensor_display_mode == 1;
+}
+
+// Sensor tiles reuse Tile::key_modifier (unused for TILE_SENSOR) to invert
+// the sign of numeric values and 24h history graphs (e.g. negative PV meters).
+static inline bool sensorInvertSign(const Tile& tile) {
+  return tile.type == TILE_SENSOR && tile.key_modifier == 1;
+}
+
+// Switch tiles reuse Tile::sensor_display_mode (unused for TILE_SWITCH) to
+// lock direct tile toggling so the entity can only be toggled inside its popup.
+static inline bool switchPopupOnly(const Tile& tile) {
+  return tile.type == TILE_SWITCH && tile.sensor_display_mode == 1;
 }
 
 static inline uint8_t climateTileGridColumns(const Tile& tile) {
@@ -992,6 +1014,10 @@ public:
   // The classic layout's places whatever layout is shown (tile_layouts.h):
   // export, import and the Layout window work on them.
   bool loadFolderGridClassic(uint16_t folder_id, TileGridConfig& out);
+  // Reads one sidecar file that no grid load has read yet into the text
+  // cache; false once every file is cached. Called from the idle loop so the
+  // first load of a folder does not open its files one by one.
+  bool warmSidecarTextStep();
   bool saveFolderGridClassic(uint16_t folder_id, TileGridConfig& grid);
   bool loadScreensaverGrid(TileGridConfig& out);
   bool loadFolderGridEntitiesOnly(uint16_t folder_id, TileEntitySlot* out, size_t count);

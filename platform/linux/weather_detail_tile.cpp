@@ -5,14 +5,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <fstream>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #include "src/core/config/config_manager.h"
+#include "src/fonts/ui_fonts.h"
 #include "src/core/i18n/i18n.h"
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/types/weather/weather_icons.h"
@@ -57,9 +62,168 @@ struct WeatherDetailSlot {
   lv_obj_t* report_label = nullptr;
   uint8_t max_days = 5;
   DetailDayRow rows[kMaxDetailDays];
+  bool has_last = false;
+  String entity_id;
+  Tile last_tile{};
+  std::string last_payload;
 };
 
 std::vector<WeatherDetailSlot> g_slots(TILES_PER_GRID);
+
+struct EnrichedDay {
+  double prob = -1.0;
+  double wind = -1.0;
+  double gust = -1.0;
+  std::string bearing;
+};
+
+std::mutex g_enrich_mu;
+std::map<std::string, EnrichedDay> g_enriched_by_date;
+int g_enriched_weather_code = -1;
+std::atomic<bool> g_enrich_dirty{false};
+std::atomic<bool> g_enrich_running{false};
+std::atomic<uint64_t> g_enrich_last_s{0};
+
+std::string wmoCodeDescription(int code) {
+  const bool de = (std::strncmp(configManager.getConfig().language, "de", 2) == 0);
+  switch (code) {
+    case 0: return de ? "Wolkenlos" : "Clear sky";
+    case 1: return de ? "Bewölkung abnehmend" : "Mainly clear";
+    case 2: return de ? "Bewölkung unverändert" : "Partly cloudy";
+    case 3: return de ? "Bewölkung zunehmend" : "Overcast";
+    case 45: return de ? "Nebel" : "Fog";
+    case 48: return de ? "Nebel mit Reifbildung" : "Depositing rime fog";
+    case 51: return de ? "Leichter Sprühregen" : "Light drizzle";
+    case 53: return de ? "Mäßiger Sprühregen" : "Moderate drizzle";
+    case 55: return de ? "Starker Sprühregen" : "Dense drizzle";
+    case 56: return de ? "Leichter gefrierender Sprühregen" : "Light freezing drizzle";
+    case 57: return de ? "Starker gefrierender Sprühregen" : "Dense freezing drizzle";
+    case 61: return de ? "Leichter Regen" : "Slight rain";
+    case 63: return de ? "Mäßiger Regen" : "Moderate rain";
+    case 65: return de ? "Starker Regen" : "Heavy rain";
+    case 66: return de ? "Leichter gefrierender Regen" : "Light freezing rain";
+    case 67: return de ? "Starker gefrierender Regen" : "Heavy freezing rain";
+    case 71: return de ? "Leichter Schneefall" : "Slight snow fall";
+    case 73: return de ? "Mäßiger Schneefall" : "Moderate snow fall";
+    case 75: return de ? "Starker Schneefall" : "Heavy snow fall";
+    case 77: return de ? "Schneegriesel" : "Snow grains";
+    case 80: return de ? "Leichter Regenschauer" : "Slight rain showers";
+    case 81: return de ? "Mäßiger Regenschauer" : "Moderate rain showers";
+    case 82: return de ? "Starker Regenschauer" : "Violent rain showers";
+    case 85: return de ? "Leichter Schneeschauer" : "Slight snow showers";
+    case 86: return de ? "Starker Schneeschauer" : "Heavy snow showers";
+    case 95: return de ? "Gewitter" : "Thunderstorm";
+    case 96: return de ? "Gewitter mit leichtem Hagel" : "Thunderstorm with slight hail";
+    case 99: return de ? "Gewitter mit starkem Hagel" : "Thunderstorm with heavy hail";
+    default: return "";
+  }
+}
+
+std::string compassFromDegrees(double deg) {
+  if (!std::isfinite(deg)) return "";
+  double norm = std::fmod(deg, 360.0);
+  if (norm < 0.0) norm += 360.0;
+  static const char* kDe[8] = {"N", "NO", "O", "SO", "S", "SW", "W", "NW"};
+  static const char* kEn[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+  const bool de = (std::strncmp(configManager.getConfig().language, "de", 2) == 0);
+  const unsigned idx = static_cast<unsigned>(std::lround(norm / 45.0)) & 7u;
+  return de ? kDe[idx] : kEn[idx];
+}
+
+void readWeatherLatLon(double& lat, double& lon) {
+  lat = 50.6818;
+  lon = 9.9299;
+  std::ifstream in("/etc/hometiles/linux.conf");
+  if (!in.is_open()) return;
+  std::string line;
+  while (std::getline(in, line)) {
+    const size_t eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    std::string k = line.substr(0, eq);
+    std::string v = line.substr(eq + 1);
+    auto trim = [](std::string& s) {
+      while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
+      while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
+    };
+    trim(k);
+    trim(v);
+    if (k == "weather_lat") {
+      const double x = std::atof(v.c_str());
+      if (std::isfinite(x) && x >= -90.0 && x <= 90.0 && x != 0.0) lat = x;
+    } else if (k == "weather_lon") {
+      const double x = std::atof(v.c_str());
+      if (std::isfinite(x) && x >= -180.0 && x <= 180.0 && x != 0.0) lon = x;
+    }
+  }
+}
+
+void triggerWeatherEnrichmentIfDue() {
+  const uint64_t now_s = static_cast<uint64_t>(std::time(nullptr));
+  const uint64_t last_s = g_enrich_last_s.load();
+  if (last_s != 0 && now_s - last_s < 1800) return;
+  bool expected = false;
+  if (!g_enrich_running.compare_exchange_strong(expected, true)) return;
+  g_enrich_last_s.store(now_s);
+
+  std::thread([]() {
+    double lat = 50.6818, lon = 9.9299;
+    readWeatherLatLon(lat, lon);
+    char cmd[512];
+    std::snprintf(
+        cmd, sizeof(cmd),
+        "curl -s --max-time 6 \"https://api.open-meteo.com/v1/dwd-icon?latitude=%.4f&longitude=%.4f"
+        "&current=weather_code"
+        "&daily=precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant"
+        "&timezone=Europe%%2FBerlin&forecast_days=6\"",
+        lat, lon);
+    FILE* fp = popen(cmd, "r");
+    std::string body;
+    if (fp) {
+      char buf[1024];
+      size_t n = 0;
+      while ((n = std::fread(buf, 1, sizeof(buf), fp)) > 0 && body.size() < 32768) {
+        body.append(buf, n);
+      }
+      pclose(fp);
+    }
+    if (!body.empty()) {
+      JsonDocument doc;
+      if (deserializeJson(doc, body) == DeserializationError::Ok) {
+        JsonObjectConst daily = doc["daily"].as<JsonObjectConst>();
+        JsonArrayConst times = daily["time"].as<JsonArrayConst>();
+        JsonArrayConst probs = daily["precipitation_probability_max"].as<JsonArrayConst>();
+        JsonArrayConst winds = daily["wind_speed_10m_max"].as<JsonArrayConst>();
+        JsonArrayConst gusts = daily["wind_gusts_10m_max"].as<JsonArrayConst>();
+        JsonArrayConst dirs = daily["wind_direction_10m_dominant"].as<JsonArrayConst>();
+        if (!times.isNull()) {
+          std::map<std::string, EnrichedDay> parsed;
+          for (size_t i = 0; i < times.size(); ++i) {
+            const char* ds = times[i].as<const char*>();
+            if (!ds || std::strlen(ds) < 10) continue;
+            EnrichedDay ed;
+            if (!probs.isNull() && i < probs.size() && !probs[i].isNull()) ed.prob = probs[i].as<double>();
+            if (!winds.isNull() && i < winds.size() && !winds[i].isNull()) ed.wind = winds[i].as<double>();
+            if (!gusts.isNull() && i < gusts.size() && !gusts[i].isNull()) ed.gust = gusts[i].as<double>();
+            if (!dirs.isNull() && i < dirs.size() && !dirs[i].isNull()) ed.bearing = compassFromDegrees(dirs[i].as<double>());
+            parsed[std::string(ds, 10)] = ed;
+          }
+          int cur_wmo = -1;
+          JsonObjectConst cur = doc["current"].as<JsonObjectConst>();
+          if (!cur.isNull() && !cur["weather_code"].isNull()) {
+            cur_wmo = cur["weather_code"].as<int>();
+          }
+          if (!parsed.empty() || cur_wmo >= 0) {
+            std::lock_guard<std::mutex> lock(g_enrich_mu);
+            if (!parsed.empty()) g_enriched_by_date = std::move(parsed);
+            if (cur_wmo >= 0) g_enriched_weather_code = cur_wmo;
+            g_enrich_dirty.store(true);
+          }
+        }
+      }
+    }
+    g_enrich_running.store(false);
+  }).detach();
+}
 
 const char* firstStr(JsonVariantConst a, JsonVariantConst b = {},
                      JsonVariantConst c = {}, JsonVariantConst d = {}) {
@@ -256,6 +420,7 @@ lv_obj_t* renderWeatherDetailTile(lv_obj_t* parent, int col, int row,
 
   WeatherDetailSlot slot{};
   slot.card = card;
+  slot.entity_id = tile.sensor_entity;
 
   // Compact header: location on the left, current temperature & condition on the right.
   lv_obj_t* hdr = lv_obj_create(card);
@@ -268,14 +433,37 @@ lv_obj_t* renderWeatherDetailTile(lv_obj_t* parent, int col, int row,
   lv_obj_remove_flag(hdr, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(hdr, LV_OBJ_FLAG_EVENT_BUBBLE);
 
+  auto pick_detail_day_font = [](uint8_t choice, bool is_compact) -> const lv_font_t* {
+    switch (choice) {
+      case 1: return &ui_font_20;
+      case 2: return &ui_font_24;
+      case 5: return &ui_font_28;
+      case 3: return &ui_font_32;
+      case 4: return &ui_font_40;
+      default: return is_compact ? &ui_font_20 : &ui_font_24;
+    }
+  };
+  auto pick_detail_meta_font = [](uint8_t choice, bool is_compact) -> const lv_font_t* {
+    switch (choice) {
+      case 1: return &ui_font_16;
+      case 2: return &ui_font_20;
+      case 5: return &ui_font_20;
+      case 3: return &ui_font_24;
+      case 4: return &ui_font_28;
+      default: return is_compact ? &ui_font_16 : &ui_font_20;
+    }
+  };
+  const lv_font_t* day_font = pick_detail_day_font(tile.sensor_value_font, compact);
+  const lv_font_t* meta_font = pick_detail_meta_font(tile.sensor_value_font, compact);
+
   slot.header_title = lv_label_create(hdr);
   lv_label_set_text(slot.header_title, tile.title.length() ? tile.title.c_str() : "Wetter");
-  lv_obj_set_style_text_font(slot.header_title, &ui_font_24, 0);
+  lv_obj_set_style_text_font(slot.header_title, day_font, 0);
   lv_obj_set_style_text_color(slot.header_title, lv_color_hex(ui_theme::text()), 0);
 
   slot.header_now = lv_label_create(hdr);
   lv_label_set_text(slot.header_now, "--");
-  lv_obj_set_style_text_font(slot.header_now, &ui_font_20, 0);
+  lv_obj_set_style_text_font(slot.header_now, meta_font, 0);
   lv_obj_set_style_text_color(slot.header_now, lv_color_hex(ui_theme::text_secondary()), 0);
 
   // Optional wrapped DWD weather report text (hidden when empty).
@@ -283,13 +471,11 @@ lv_obj_t* renderWeatherDetailTile(lv_obj_t* parent, int col, int row,
   lv_obj_set_width(slot.report_label, LV_PCT(100));
   lv_label_set_long_mode(slot.report_label, LV_LABEL_LONG_WRAP);
   lv_label_set_text(slot.report_label, "");
-  lv_obj_set_style_text_font(slot.report_label, &ui_font_16, 0);
+  lv_obj_set_style_text_font(slot.report_label, tile.sensor_value_font ? meta_font : &ui_font_16, 0);
   lv_obj_set_style_text_color(slot.report_label, lv_color_hex(ui_theme::text_secondary()), 0);
   lv_obj_add_flag(slot.report_label, LV_OBJ_FLAG_HIDDEN);
 
   slot.max_days = configured_days;
-  const lv_font_t* day_font = compact ? &ui_font_20 : &ui_font_24;
-  const lv_font_t* meta_font = compact ? &ui_font_16 : &ui_font_20;
   const uint32_t divider_col = ui_theme::light() ? 0xD1D5DBu : 0x2C2C2Eu;
 
   // Up to 6 vertical day rows (configured 3..6 via tile.sensor_decimals).
@@ -419,6 +605,16 @@ lv_obj_t* renderWeatherDetailTile(lv_obj_t* parent, int col, int row,
 void applyWeatherDetailPayload(uint8_t index, const Tile& tile, const std::string& payload) {
   if (index >= g_slots.size() || !g_slots[index].card) return;
   WeatherDetailSlot& slot = g_slots[index];
+  slot.has_last = true;
+  slot.last_tile = tile;
+  slot.last_payload = payload;
+  triggerWeatherEnrichmentIfDue();
+
+  std::map<std::string, EnrichedDay> enriched_copy;
+  {
+    std::lock_guard<std::mutex> lock(g_enrich_mu);
+    enriched_copy = g_enriched_by_date;
+  }
 
   JsonDocument doc;
   if (deserializeJson(doc, payload) != DeserializationError::Ok) return;
@@ -580,10 +776,14 @@ void applyWeatherDetailPayload(uint8_t index, const Tile& tile, const std::strin
       }
 
       // Precipitation: "<prob>% / <mm>mm" or "<mm> mm".
-      const bool has_prob = !item["precipitation_probability"].isNull() || (hsum && hsum->max_prob >= 0.0);
+      const auto eit = enriched_copy.find(std::string(date_str.c_str()));
+      const EnrichedDay* ed = (eit != enriched_copy.end()) ? &eit->second : nullptr;
+
+      const bool has_prob = !item["precipitation_probability"].isNull() ||
+                            (hsum && hsum->max_prob >= 0.0) || (ed && ed->prob >= 0.0);
       const double prob = !item["precipitation_probability"].isNull()
                               ? item["precipitation_probability"].as<double>()
-                              : (hsum ? hsum->max_prob : 0.0);
+                              : (hsum && hsum->max_prob >= 0.0 ? hsum->max_prob : (ed ? ed->prob : 0.0));
       const bool has_mm = !item["precipitation"].isNull() || (hsum && hsum->has_precip);
       const double mm = !item["precipitation"].isNull()
                             ? item["precipitation"].as<double>()
@@ -603,17 +803,21 @@ void applyWeatherDetailPayload(uint8_t index, const Tile& tile, const std::strin
       double wind = -1.0;
       if (!item["wind_speed"].isNull()) wind = item["wind_speed"].as<double>();
       else if (hsum && hsum->max_wind >= 0.0) wind = hsum->max_wind;
+      else if (ed && ed->wind >= 0.0) wind = ed->wind;
       else if (d == 0 && cur_wind >= 0.0) wind = cur_wind;
 
       double gust = -1.0;
       if (!item["wind_gust_speed"].isNull()) gust = item["wind_gust_speed"].as<double>();
       else if (hsum && hsum->max_gust >= 0.0) gust = hsum->max_gust;
+      else if (ed && ed->gust >= 0.0) gust = ed->gust;
 
       std::string bearing = formatCompass(item["wind_bearing"]);
       if (bearing.empty() && hsum) bearing = hsum->bearing;
+      if (bearing.empty() && ed) bearing = ed->bearing;
       if (bearing.empty() && d == 0) bearing = cur_bearing;
 
-      const bool strong_wind = (wind >= 35.0) || (gust >= 50.0);
+      const double display_wind = std::max(wind, gust);
+      const bool strong_wind = (wind >= 35.0) || (gust >= 35.0);
       char wbuf[48] = "";
       if (strong_wind) {
         if (!bearing.empty()) {
@@ -625,11 +829,11 @@ void applyWeatherDetailPayload(uint8_t index, const Tile& tile, const std::strin
         lv_obj_set_style_bg_opa(dr.wind_badge, LV_OPA_COVER, 0);
         lv_obj_set_style_text_color(dr.wind_label, lv_color_hex(0x111111), 0);
       } else {
-        if (wind >= 0.0) {
+        if (display_wind >= 0.0) {
           if (!bearing.empty()) {
-            std::snprintf(wbuf, sizeof(wbuf), "%s %.0f km/h", bearing.c_str(), wind);
+            std::snprintf(wbuf, sizeof(wbuf), "%s %.0f km/h", bearing.c_str(), display_wind);
           } else {
-            std::snprintf(wbuf, sizeof(wbuf), "%.0f km/h", wind);
+            std::snprintf(wbuf, sizeof(wbuf), "%.0f km/h", display_wind);
           }
         }
         lv_obj_set_style_bg_opa(dr.wind_badge, LV_OPA_TRANSP, 0);
@@ -645,6 +849,35 @@ void applyWeatherDetailPayload(uint8_t index, const Tile& tile, const std::strin
     if (slot.rows[d].divider) lv_obj_add_flag(slot.rows[d].divider, LV_OBJ_FLAG_HIDDEN);
     if (slot.rows[d].container) lv_obj_add_flag(slot.rows[d].container, LV_OBJ_FLAG_HIDDEN);
   }
+}
+
+bool serviceWeatherDetailEnrichment() {
+  if (!g_enrich_dirty.exchange(false)) return false;
+  for (uint8_t i = 0; i < g_slots.size(); ++i) {
+    if (g_slots[i].card && g_slots[i].has_last) {
+      applyWeatherDetailPayload(i, g_slots[i].last_tile, g_slots[i].last_payload);
+    }
+  }
+  return true;
+}
+
+std::string weatherDetailEnrichedSummary(const String& entity_id) {
+  if (!entity_id.length()) return "";
+  bool matches_detail_station = false;
+  for (const auto& s : g_slots) {
+    if (s.card && s.entity_id == entity_id) {
+      matches_detail_station = true;
+      break;
+    }
+  }
+  if (!matches_detail_station) return "";
+  triggerWeatherEnrichmentIfDue();
+  int code = -1;
+  {
+    std::lock_guard<std::mutex> lock(g_enrich_mu);
+    code = g_enriched_weather_code;
+  }
+  return wmoCodeDescription(code);
 }
 
 }  // namespace hometiles_linux

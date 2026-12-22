@@ -1,8 +1,11 @@
 #include "src/types/power_flow/web_scripts.h"
 
+#include "src/core/config/config_manager.h"
+#include "src/core/i18n/i18n.h"
 #include "src/tiles/icons/mdi_icons.h"
 #include "src/tiles/runtime/tile_icon_disc.h"
 #include "src/types/power_flow/flow_metrics.h"
+#include "src/web/server/web_admin_utils.h"
 
 namespace {
 
@@ -44,7 +47,7 @@ void append_power_flow_scripts(String& html) {
            "  <script>\n  const POWER_FLOW_LAYOUT = Object.freeze({ring: %.1f, disc: %.1f, ringCorner: %d, "
            "discCorner: %d, insetX: %d, insetY: %d, "
            "spacing: %d, lineWidth: %d, dotRadius: %d, iconPx: %d, valuePx: %d, valueLine: %d, valueBase: %d, "
-           "valueGap: %d, valueBelow: %d, edge: %d, titleRight: %d, titleTop: %d});\n  </script>\n",
+           "valueGap: %d, valueBelow: %d, edge: %d, titleRight: %d, titleTop: %d});\n",
            static_cast<double>(m.ring), static_cast<double>(m.disc), ring_corner, disc_corner,
            static_cast<int>(m.inset_x),
            static_cast<int>(m.inset_y), static_cast<int>(m.spacing), power_flow::line_width(),
@@ -52,4 +55,31 @@ void append_power_flow_scripts(String& html) {
            power_flow::value_gap(), power_flow::value_below(), power_flow::value_edge(),
            power_flow::title_right(), power_flow::title_baseline() - (line - static_cast<int>(font->base_line)));
   html += text;
+  const char* lang = configManager.getConfig().language;
+  using i18n::PowerFlowLabel;
+  auto append_js_str = [&](const char* s) {
+    html += '"';
+    if (s) {
+      for (const char* p = s; *p; ++p) {
+        if (*p == '\\' || *p == '"') html += '\\';
+        html += *p;
+      }
+    }
+    html += '"';
+  };
+  html += "  const POWER_FLOW_NODE_LABELS = Object.freeze({pv:";
+  append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::NodePv));
+  html += ",grid:";
+  append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::NodeGrid));
+  html += ",home:";
+  append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::NodeHome));
+  html += ",battery:";
+  append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::NodeBattery));
+  html += ",shortExport:";
+  append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::ShortExport));
+  html += ",shortImport:";
+  append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::ShortImport));
+  html += ",shortHome:";
+  append_js_str(i18n::power_flow_label(lang, PowerFlowLabel::ShortHome));
+  html += "});\n  </script>\n";
 }

@@ -40,7 +40,7 @@ void apply_camera_fields_from_request(WebServer& server, Tile& tile) {
                          : placement == "original" ? bridge_images::kOriginal
                                                    : bridge_images::kFill;
   long every = server.hasArg("camera_every") ? server.arg("camera_every").toInt() : 0;
-  if (every < bridge_images::kEveryMin || every > bridge_images::kEveryMax) every = bridge_images::kEveryDefault;
+  if (every < bridge_images::kEveryMin || every > camera_picture::kTileEveryMax) every = bridge_images::kEveryDefault;
   tile.image_slideshow_sec = static_cast<uint16_t>(every);
   long transparency = server.arg("camera_transparency").toInt();
   if (transparency < 0) transparency = 0;

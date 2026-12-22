@@ -38,6 +38,9 @@ struct RuntimeConfig {
   bool touch_swap_xy = false;
   bool touch_invert_x = false;
   bool touch_invert_y = false;
+  uint16_t auto_cycle_sec = 0;        // 0 = disabled; 5..3600 seconds between auto page switches
+  uint16_t auto_cycle_pause_sec = 60; // 0..3600 seconds pause after touch interaction
+  std::string auto_cycle_pages;       // Comma-separated folder IDs (empty = all dashboards)
   bool smoke_test = false;
   bool show_help = false;
 
@@ -67,5 +70,7 @@ bool saveConfigFile(const std::string& path, const RuntimeConfig& cfg);
 // Parses command-line arguments on top of loaded config defaults.
 bool parseCliArgs(int argc, char** argv, RuntimeConfig& cfg, std::string& error_out);
 void printUsage(const char* argv0);
+void setActiveRuntimeConfig(const RuntimeConfig* cfg);
+const RuntimeConfig* activeRuntimeConfig();
 
 }  // namespace hometiles_linux

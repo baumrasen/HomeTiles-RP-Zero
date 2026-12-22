@@ -142,44 +142,42 @@ std::string EvdevTouchInput::discoverTouchDevice() {
   return "";
 }
 
-bool EvdevTouchInput::init(lv_display_t* display, const RuntimeConfig& cfg,
-                           uint16_t logical_w, uint16_t logical_h) {
-  shutdown();
-  screen_w_ = logical_w;
-  screen_h_ = logical_h;
-  cal_.rotation_deg = cfg.rotation_deg;
-  cal_.swap_xy = cfg.touch_swap_xy;
-  cal_.invert_x = cfg.touch_invert_x;
-  cal_.invert_y = cfg.touch_invert_y;
-
+bool EvdevTouchInput::tryOpenDevice(bool log_missing) {
 #if !HOMETILES_HAS_EVDEV
-  (void)display;
-  std::printf("[Input/evdev] Disabled in this build\n");
+  (void)log_missing;
   return false;
 #else
-  std::string path = cfg.touch_device;
+  std::string path = configured_path_;
   if (path.empty()) {
     path = discoverTouchDevice();
   }
   if (path.empty()) {
-    std::printf("[Input/evdev] No HID touchscreen found under /dev/input/event*\n");
+    if (log_missing) {
+      std::printf("[Input/evdev] No HID touchscreen found under /dev/input/event* (will retry automatically)\n");
+    }
     return false;
   }
 
   bool use_mt = false;
   std::string name;
   if (!probeTouchDevice(path, use_mt, name)) {
-    std::printf("[Input/evdev] Device %s does not expose HID touch capabilities\n", path.c_str());
+    if (log_missing) {
+      std::printf("[Input/evdev] Device %s does not expose HID touch capabilities\n", path.c_str());
+    }
     return false;
   }
 
   fd_ = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   if (fd_ < 0) {
-    std::printf("[Input/evdev] Failed to open %s: %s\n", path.c_str(), std::strerror(errno));
+    if (log_missing) {
+      std::printf("[Input/evdev] Failed to open %s: %s\n", path.c_str(), std::strerror(errno));
+    }
     return false;
   }
 
   use_mt_ = use_mt;
+  mt_slot_ = 0;
+  pressed_ = false;
   device_path_ = path;
   device_name_ = name;
 
@@ -196,16 +194,52 @@ bool EvdevTouchInput::init(lv_display_t* display, const RuntimeConfig& cfg,
     cal_.max_y = abs_y.maximum;
   }
 
+  std::printf("[Input/evdev] Opened %s (%s) mode=%s range=[%d..%d, %d..%d] -> %ux%u\n",
+              device_path_.c_str(), device_name_.c_str(), use_mt_ ? "MT" : "ST",
+              cal_.min_x, cal_.max_x, cal_.min_y, cal_.max_y,
+              static_cast<unsigned>(screen_w_), static_cast<unsigned>(screen_h_));
+  return true;
+#endif
+}
+
+void EvdevTouchInput::closeDevice() {
+#if HOMETILES_HAS_EVDEV
+  if (fd_ >= 0) {
+    ::close(fd_);
+    fd_ = -1;
+  }
+#endif
+  pressed_ = false;
+  device_path_.clear();
+  device_name_.clear();
+}
+
+bool EvdevTouchInput::init(lv_display_t* display, const RuntimeConfig& cfg,
+                           uint16_t logical_w, uint16_t logical_h) {
+  shutdown();
+  screen_w_ = logical_w;
+  screen_h_ = logical_h;
+  configured_path_ = cfg.touch_device;
+  cal_.rotation_deg = cfg.rotation_deg;
+  cal_.swap_xy = cfg.touch_swap_xy;
+  cal_.invert_x = cfg.touch_invert_x;
+  cal_.invert_y = cfg.touch_invert_y;
+  last_probe_ms_ = lv_tick_get();
+
+#if !HOMETILES_HAS_EVDEV
+  (void)display;
+  std::printf("[Input/evdev] Disabled in this build\n");
+  return false;
+#else
+  // Always register the LVGL pointer indev so USB hotplug / late monitor wake
+  // attaches seamlessly without restarting the process.
   indev_ = lv_indev_create();
   lv_indev_set_type(indev_, LV_INDEV_TYPE_POINTER);
   lv_indev_set_display(indev_, display);
   lv_indev_set_user_data(indev_, this);
   lv_indev_set_read_cb(indev_, lvglReadCb);
 
-  std::printf("[Input/evdev] Opened %s (%s) mode=%s range=[%d..%d, %d..%d] -> %ux%u\n",
-              device_path_.c_str(), device_name_.c_str(), use_mt_ ? "MT" : "ST",
-              cal_.min_x, cal_.max_x, cal_.min_y, cal_.max_y,
-              static_cast<unsigned>(screen_w_), static_cast<unsigned>(screen_h_));
+  tryOpenDevice(true);
   return true;
 #endif
 }
@@ -215,21 +249,33 @@ void EvdevTouchInput::shutdown() {
     lv_indev_delete(indev_);
     indev_ = nullptr;
   }
-#if HOMETILES_HAS_EVDEV
-  if (fd_ >= 0) {
-    ::close(fd_);
-    fd_ = -1;
-  }
-#endif
+  closeDevice();
 }
 
 void EvdevTouchInput::pollEvents() {
 #if HOMETILES_HAS_EVDEV
-  if (fd_ < 0) return;
+  if (fd_ < 0) {
+    const uint32_t now = lv_tick_get();
+    if (static_cast<uint32_t>(now - last_probe_ms_) >= 2000u) {
+      last_probe_ms_ = now;
+      tryOpenDevice(false);
+    }
+    return;
+  }
 
   struct input_event ev {};
   while (true) {
     const ssize_t n = ::read(fd_, &ev, sizeof(ev));
+    if (n < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        break;
+      }
+      std::printf("[Input/evdev] Device %s disconnected (%s); waiting for reconnect\n",
+                  device_path_.c_str(), std::strerror(errno));
+      closeDevice();
+      last_probe_ms_ = lv_tick_get();
+      break;
+    }
     if (n != static_cast<ssize_t>(sizeof(ev))) {
       break;
     }

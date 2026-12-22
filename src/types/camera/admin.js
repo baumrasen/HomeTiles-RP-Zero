@@ -15,7 +15,7 @@
 
   function cameraEvery(value) {
     const seconds = Math.round(Number(value));
-    return seconds >= 3 && seconds <= 60 ? seconds : 10;
+    return seconds >= 3 && seconds <= 43200 ? seconds : 10;
   }
 
   function cameraTransparency(value) {

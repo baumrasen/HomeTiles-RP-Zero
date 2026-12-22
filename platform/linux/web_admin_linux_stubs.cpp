@@ -2,9 +2,13 @@
 #include <WebServer.h>
 #include <WiFi.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 #include <lvgl.h>
@@ -57,6 +61,13 @@
 #include "src/ui/ui_manager.h"
 #include "src/video/camera_stream.h"
 #include "src/video/local_camera/local_camera.h"
+#include "src/audio/audio_out.h"
+#include "src/audio/speaker.h"
+#include "src/core/power/power_manager.h"
+#include "src/ui/assist/assist_card.h"
+#include "src/ui/navigation/view_navigation.h"
+#include "src/ui/status/status_menu.h"
+#include "src/ui/timers/timer_ui.h"
 #include "src/web/server/web_admin.h"
 
 WiFiClass WiFi;
@@ -145,7 +156,7 @@ namespace command_channel {
 bool shownAsPaired() { return g_hooks.pairing && g_hooks.pairing->hasKey(); }
 bool linkWindowOpen() { return g_hooks.pairing && g_hooks.pairing->isWindowOpen(); }
 bool replaceByLink() {
-  if (g_hooks.pairing) g_hooks.pairing->clearPairing();
+  if (g_hooks.pairing) g_hooks.pairing->clearKeyOnly();
   return true;
 }
 void acceptLinkSetup(const char* /*host*/, uint16_t /*port*/) {
@@ -293,26 +304,9 @@ bool HardwareIoManager::localEntityInfo(uint8_t, String&, String&, HardwareIoTyp
   return false;
 }
 
-ScreensaverConfigStore::ScreensaverConfigStore() {}
-ScreensaverConfigStore screensaverConfig;
-TileGridConfig& ScreensaverConfigStore::gridStorage() const {
-  static TileGridConfig empty{};
-  return empty;
-}
-void ScreensaverConfigStore::previewTileGrid(const TileGridConfig&) {}
-bool ScreensaverConfigStore::replaceTileGrid(const TileGridConfig&) { return true; }
-ScreensaverConfigStore::ClockPlace ScreensaverConfigStore::clockPlace(grid_layout::Layout) const {
-  return ClockPlace{};
-}
-bool ScreensaverConfigStore::setClockPlace(grid_layout::Layout, const ClockPlace&) { return true; }
-
 void image_screensaver_config_changed(const String&) {}
 bool image_screensaver_show_tiles_now() { return false; }
 void image_screensaver_tiles_changed() {}
-
-namespace voice_timers {
-bool supported() { return false; }
-}  // namespace voice_timers
 
 void energy_append_cached_entity_ids(std::vector<String>&) {}
 void energy_append_tile_entity_ids(std::vector<String>&) {}
@@ -321,27 +315,10 @@ String energy_source_name(const String& id) { return haBridgeConfig.findSensorNa
 
 void webAdminServiceOta() {}
 
-// Fallback renderer symbols referenced by types_registry.cpp for tile types not yet native on Linux.
-lv_obj_t* render_pixelanim_tile(lv_obj_t*, int, int, const Tile&, uint8_t) { return nullptr; }
-lv_obj_t* render_timer_tile(lv_obj_t*, int, int, const Tile&, uint8_t) { return nullptr; }
-
 // ============================================================================
 // ESP32-hardware-only WebAdminServer handlers stubbed cleanly for Linux
 // ============================================================================
 
-void WebAdminServer::handleGetScreensaver() {
-  const auto& grid = grid_layout::shown();
-  char buf[256];
-  std::snprintf(buf, sizeof(buf),
-                "{\"success\":true,\"enabled\":false,\"mode\":0,\"screen_width\":%u,"
-                "\"screen_height\":%u,\"grid_cols\":%u,\"grid_rows\":%u,\"wallpapers\":[]}",
-                static_cast<unsigned>(grid.screen_w), static_cast<unsigned>(grid.screen_h),
-                static_cast<unsigned>(grid.cols), static_cast<unsigned>(grid.rows));
-  server.send(200, "application/json", buf);
-}
-void WebAdminServer::handleSaveScreensaver() {
-  server.send(200, "application/json", "{\"success\":true}");
-}
 void WebAdminServer::handleGetHardwareIo() {
   server.send(200, "application/json", "{\"supported\":false,\"channels\":[]}");
 }
@@ -351,17 +328,118 @@ void WebAdminServer::handleSaveHardwareIo() {
 void WebAdminServer::handleLocalCamera() {
   server.send(200, "application/json", "{\"supported\":false,\"enabled\":false}");
 }
-void WebAdminServer::handleNotifications() {
-  server.send(200, "application/json", "{\"rules\":[],\"active\":[]}");
+namespace {
+
+std::string linuxFsRoot() {
+  const std::string& root = Device::storageFS().rootDir();
+  return root.empty() ? std::string("/var/lib/hometiles/fs") : root;
 }
-void WebAdminServer::handleNotificationAction() {
-  server.send(200, "application/json", "{\"ok\":true}");
+
+bool normalizeLinuxRelPath(const String& raw, std::string& out_rel) {
+  std::string s(raw.c_str());
+  for (char& c : s) {
+    if (c == '\\') c = '/';
+  }
+  while (!s.empty() && s.front() == '/') s.erase(s.begin());
+  while (!s.empty() && s.back() == '/') s.pop_back();
+  if (s.find("..") != std::string::npos || s.find('\0') != std::string::npos) {
+    return false;
+  }
+  out_rel = s;
+  return true;
 }
-void WebAdminServer::handleGetScreensaverWallpaper() {
-  server.send(404, "text/plain", "No wallpaper");
+
+std::string joinLinuxFsPath(const std::string& rel) {
+  std::string root = linuxFsRoot();
+  while (root.size() > 1 && root.back() == '/') root.pop_back();
+  if (rel.empty()) return root;
+  return root + "/" + rel;
 }
+
+void appendJsonEscaped(String& out, const char* s) {
+  out += '"';
+  for (const char* p = s ? s : ""; *p; ++p) {
+    const unsigned char c = static_cast<unsigned char>(*p);
+    if (c == '"') out += "\\\"";
+    else if (c == '\\') out += "\\\\";
+    else if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\t') out += "\\t";
+    else if (c >= 0x20) out += static_cast<char>(c);
+  }
+  out += '"';
+}
+
+const char* contentTypeForExt(const std::string& path) {
+  auto ends = [&](const char* ext) {
+    const size_t el = std::strlen(ext);
+    if (path.size() < el) return false;
+    for (size_t i = 0; i < el; ++i) {
+      char a = path[path.size() - el + i];
+      char b = ext[i];
+      if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+      if (a != b) return false;
+    }
+    return true;
+  };
+  if (ends(".png")) return "image/png";
+  if (ends(".jpg") || ends(".jpeg")) return "image/jpeg";
+  if (ends(".bmp")) return "image/bmp";
+  if (ends(".webp")) return "image/webp";
+  if (ends(".json")) return "application/json";
+  if (ends(".txt") || ends(".log")) return "text/plain; charset=utf-8";
+  return "application/octet-stream";
+}
+
+bool isImageOrAnimExt(const std::string& name) {
+  auto ends = [&](const char* ext) {
+    const size_t el = std::strlen(ext);
+    if (name.size() < el) return false;
+    for (size_t i = 0; i < el; ++i) {
+      char a = name[name.size() - el + i];
+      char b = ext[i];
+      if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+      if (a != b) return false;
+    }
+    return true;
+  };
+  return ends(".jpg") || ends(".jpeg") || ends(".png") || ends(".bmp") || ends(".panim");
+}
+
+FILE* g_fm_upload_fp = nullptr;
+bool g_fm_upload_ok = false;
+std::string g_fm_upload_error;
+
+}  // namespace
+
 void WebAdminServer::handleGetSdImages() {
-  server.send(200, "application/json", "{\"images\":[]}");
+  std::vector<std::string> images;
+  auto scanDir = [&](const std::string& subdir) {
+    const std::string dir_path = joinLinuxFsPath(subdir);
+    DIR* dir = ::opendir(dir_path.c_str());
+    if (!dir) return;
+    while (dirent* ent = ::readdir(dir)) {
+      const std::string name(ent->d_name);
+      if (name.empty() || name[0] == '.') continue;
+      if (isImageOrAnimExt(name)) {
+        images.push_back(subdir.empty() ? ("/" + name) : ("/" + subdir + "/" + name));
+      }
+    }
+    ::closedir(dir);
+  };
+  scanDir("");
+  scanDir("images");
+  scanDir("wallpapers");
+  scanDir("animations");
+  std::sort(images.begin(), images.end());
+
+  String json = "{\"images\":[";
+  for (size_t i = 0; i < images.size(); ++i) {
+    if (i > 0) json += ',';
+    appendJsonEscaped(json, images[i].c_str());
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
 }
 namespace {
 
@@ -618,23 +696,211 @@ void WebAdminServer::handleGetGithubUpdateStatus() {
   server.send(200, "application/json", "{\"active\":false}");
 }
 void WebAdminServer::handleFileManagerList() {
-  server.send(200, "application/json", "{\"files\":[]}");
+  std::string rel;
+  if (!normalizeLinuxRelPath(server.arg("path"), rel)) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid path\"}");
+    return;
+  }
+  const std::string full_dir = joinLinuxFsPath(rel);
+  DIR* dir = ::opendir(full_dir.c_str());
+  if (!dir) {
+    server.send(404, "application/json", "{\"success\":false,\"error\":\"Directory not found\"}");
+    return;
+  }
+  struct Entry {
+    std::string name;
+    std::string path;
+    bool is_dir = false;
+    size_t size = 0;
+  };
+  std::vector<Entry> entries;
+  while (dirent* ent = ::readdir(dir)) {
+    const std::string name(ent->d_name);
+    if (name == "." || name == "..") continue;
+    const std::string child_rel = rel.empty() ? name : (rel + "/" + name);
+    const std::string child_full = joinLinuxFsPath(child_rel);
+    struct stat st{};
+    if (::stat(child_full.c_str(), &st) != 0) continue;
+    Entry e;
+    e.name = name;
+    e.path = "/" + child_rel;
+    e.is_dir = S_ISDIR(st.st_mode);
+    e.size = e.is_dir ? 0 : static_cast<size_t>(st.st_size);
+    entries.push_back(std::move(e));
+  }
+  ::closedir(dir);
+  std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+    if (a.is_dir != b.is_dir) return a.is_dir;
+    return a.name < b.name;
+  });
+
+  const String fs_arg = server.arg("fs").length() ? server.arg("fs") : String("sd");
+  String json = "{\"success\":true,\"fs\":";
+  appendJsonEscaped(json, fs_arg.c_str());
+  json += ",\"path\":";
+  appendJsonEscaped(json, rel.empty() ? "/" : ("/" + rel).c_str());
+  json += ",\"used\":0,\"total\":1073741824,\"entries\":[";
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (i > 0) json += ',';
+    json += "{\"name\":";
+    appendJsonEscaped(json, entries[i].name.c_str());
+    json += ",\"path\":";
+    appendJsonEscaped(json, entries[i].path.c_str());
+    json += ",\"dir\":";
+    json += entries[i].is_dir ? "true" : "false";
+    json += ",\"size\":";
+    json += String(static_cast<unsigned long>(entries[i].size));
+    json += '}';
+  }
+  json += "]}";
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", json);
 }
+
 void WebAdminServer::handleFileManagerDownload() {
-  server.send(404, "text/plain", "Not found");
+  std::string rel;
+  if (!normalizeLinuxRelPath(server.arg("path"), rel) || rel.empty()) {
+    server.send(400, "text/plain", "Invalid path");
+    return;
+  }
+  const std::string full = joinLinuxFsPath(rel);
+  FILE* fp = std::fopen(full.c_str(), "rb");
+  if (!fp) {
+    server.send(404, "text/plain", "Not found");
+    return;
+  }
+  std::fseek(fp, 0, SEEK_END);
+  const long sz = std::ftell(fp);
+  std::fseek(fp, 0, SEEK_SET);
+  if (sz < 0) {
+    std::fclose(fp);
+    server.send(500, "text/plain", "Read error");
+    return;
+  }
+  const size_t slash = rel.find_last_of('/');
+  const std::string base = (slash == std::string::npos) ? rel : rel.substr(slash + 1);
+  server.sendHeader("Content-Disposition", String("attachment; filename=\"") + base.c_str() + "\"");
+  server.sendHeader("Cache-Control", "no-store");
+  server.setContentLength(static_cast<size_t>(sz));
+  server.send(200, contentTypeForExt(full), "");
+  char buf[16384];
+  size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof(buf), fp)) > 0) {
+    server.sendContent(buf, n);
+  }
+  std::fclose(fp);
 }
+
 void WebAdminServer::handleFileManagerDelete() {
-  sendNotSupportedOnLinux(server, "file_manager");
+  std::string rel;
+  if (!normalizeLinuxRelPath(server.arg("path"), rel) || rel.empty()) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid path\"}");
+    return;
+  }
+  const std::string full = joinLinuxFsPath(rel);
+  struct stat st{};
+  if (::stat(full.c_str(), &st) != 0) {
+    server.send(404, "application/json", "{\"success\":false,\"error\":\"Not found\"}");
+    return;
+  }
+  const int rc = S_ISDIR(st.st_mode) ? ::rmdir(full.c_str()) : ::unlink(full.c_str());
+  if (rc != 0) {
+    server.send(409, "application/json", "{\"success\":false,\"error\":\"Delete failed\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"success\":true}");
 }
+
 void WebAdminServer::handleFileManagerRename() {
-  sendNotSupportedOnLinux(server, "file_manager");
+  std::string rel;
+  std::string new_name = server.arg("new_name").c_str();
+  if (!normalizeLinuxRelPath(server.arg("path"), rel) || rel.empty() ||
+      new_name.empty() || new_name.find('/') != std::string::npos ||
+      new_name.find("..") != std::string::npos) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid name\"}");
+    return;
+  }
+  const size_t slash = rel.find_last_of('/');
+  const std::string parent_rel = (slash == std::string::npos) ? "" : rel.substr(0, slash);
+  const std::string dst_rel = parent_rel.empty() ? new_name : (parent_rel + "/" + new_name);
+  if (::rename(joinLinuxFsPath(rel).c_str(), joinLinuxFsPath(dst_rel).c_str()) != 0) {
+    server.send(409, "application/json", "{\"success\":false,\"error\":\"Rename failed\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"success\":true}");
 }
+
 void WebAdminServer::handleFileManagerMkdir() {
-  sendNotSupportedOnLinux(server, "file_manager");
+  std::string parent_rel;
+  std::string name = server.arg("name").c_str();
+  if (!normalizeLinuxRelPath(server.arg("path"), parent_rel) ||
+      name.empty() || name.find('/') != std::string::npos ||
+      name.find("..") != std::string::npos) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid directory name\"}");
+    return;
+  }
+  const std::string rel = parent_rel.empty() ? name : (parent_rel + "/" + name);
+  if (::mkdir(joinLinuxFsPath(rel).c_str(), 0755) != 0) {
+    server.send(409, "application/json", "{\"success\":false,\"error\":\"Mkdir failed\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"success\":true}");
 }
-void WebAdminServer::handleFileManagerUpload() {}
+
+void WebAdminServer::handleFileManagerUpload() {
+  HTTPUpload& upload = server.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    if (g_fm_upload_fp) {
+      std::fclose(g_fm_upload_fp);
+      g_fm_upload_fp = nullptr;
+    }
+    g_fm_upload_ok = false;
+    g_fm_upload_error.clear();
+    std::string dir_rel;
+    std::string fname(upload.filename.c_str());
+    const size_t slash = fname.find_last_of("/\\");
+    if (slash != std::string::npos) fname = fname.substr(slash + 1);
+    if (!normalizeLinuxRelPath(server.arg("path"), dir_rel) ||
+        fname.empty() || fname.find("..") != std::string::npos) {
+      g_fm_upload_error = "Invalid upload path";
+      return;
+    }
+    const std::string rel = dir_rel.empty() ? fname : (dir_rel + "/" + fname);
+    const std::string full = joinLinuxFsPath(rel);
+    g_fm_upload_fp = std::fopen(full.c_str(), "wb");
+    if (!g_fm_upload_fp) {
+      g_fm_upload_error = "Could not open target file";
+      return;
+    }
+    g_fm_upload_ok = true;
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (g_fm_upload_fp && upload.currentSize > 0) {
+      if (std::fwrite(upload.buf, 1, upload.currentSize, g_fm_upload_fp) != upload.currentSize) {
+        g_fm_upload_ok = false;
+        g_fm_upload_error = "Write failed";
+      }
+    }
+  } else if (upload.status == UPLOAD_FILE_END || upload.status == UPLOAD_FILE_ABORTED) {
+    if (g_fm_upload_fp) {
+      std::fclose(g_fm_upload_fp);
+      g_fm_upload_fp = nullptr;
+    }
+    if (upload.status == UPLOAD_FILE_ABORTED) {
+      g_fm_upload_ok = false;
+      g_fm_upload_error = "Upload aborted";
+    }
+  }
+}
+
 void WebAdminServer::handleFileManagerUploadDone() {
-  sendNotSupportedOnLinux(server, "file_manager");
+  if (!g_fm_upload_ok) {
+    String err = "{\"success\":false,\"error\":";
+    appendJsonEscaped(err, g_fm_upload_error.empty() ? "Upload failed" : g_fm_upload_error.c_str());
+    err += '}';
+    server.send(400, "application/json", err);
+    return;
+  }
+  server.send(200, "application/json", "{\"success\":true}");
 }
 void WebAdminServer::handleCoreDumpDownload() {
   server.send(404, "text/plain", "No coredump");
@@ -648,3 +914,53 @@ void WebAdminServer::handleCrashLogDownload() {
 void WebAdminServer::handleSdDiagnosticsDownload() {
   server.send(404, "text/plain", "No SD diagnostics");
 }
+
+namespace timer_ui {
+bool alert_showing() { return false; }
+void open_tab(bool) {}
+}  // namespace timer_ui
+
+namespace assist_card {
+bool showing() { return false; }
+}  // namespace assist_card
+
+namespace status_menu {
+void open(Tab tab) {
+  if (g_hooks.on_status_menu_open) {
+    g_hooks.on_status_menu_open(static_cast<uint8_t>(tab));
+  }
+}
+}  // namespace status_menu
+
+bool viewNavigationOpenTarget(const char* target, uint16_t) {
+  if (!target || !*target || !g_hooks.on_folder_switch) return false;
+  if (std::strcmp(target, "home") == 0) {
+    g_hooks.on_folder_switch(0);
+    return true;
+  }
+  if (std::strncmp(target, "folder:", 7) == 0) {
+    const unsigned long id = std::strtoul(target + 7, nullptr, 10);
+    if (id > 0 && id <= 65535) {
+      g_hooks.on_folder_switch(static_cast<uint16_t>(id));
+      return true;
+    }
+  }
+  return false;
+}
+
+bool viewNavigationTargetsReady() { return true; }
+
+void viewNavigationForEachTarget(void (*cb)(const char*, const char*, bool, void*), void* user_data) {
+  if (!cb) return;
+  cb("home", "Home", false, user_data);
+  const auto& folders = tileConfig.getFolders();
+  for (const auto& f : folders) {
+    if (f.id == 0) continue;
+    char id_buf[24];
+    std::snprintf(id_buf, sizeof(id_buf), "folder:%u", static_cast<unsigned>(f.id));
+    const char* name = f.name[0] ? f.name : id_buf;
+    cb(id_buf, name, false, user_data);
+  }
+}
+
+void PowerManager::wakeFromDisplaySleep(const char*) {}

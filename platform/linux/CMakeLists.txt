@@ -129,6 +129,8 @@ add_library(hometiles_linux_core STATIC
   runtime_config.cpp
   runtime_bridge.cpp
   weather_detail_tile.cpp
+  weather_anim.cpp
+  linux_audio.cpp
   weather_icon_packs.cpp
   link_pairing.cpp
   bridge_worker.cpp
@@ -164,7 +166,16 @@ add_library(hometiles_linux_core STATIC
   "${HOMETILES_REPO_ROOT}/src/ui/shared/tabular_digits.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/shared/ui_surface_style.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/shared/value_unit.cpp"
+  "${HOMETILES_REPO_ROOT}/src/audio/audio_out.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/pixelanim/renderer.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/timer/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/popups/popup_shell.cpp"
+  "${HOMETILES_REPO_ROOT}/src/ui/screensaver/screensaver_config.cpp"
+  "${HOMETILES_REPO_ROOT}/src/ui/screensaver/screensaver_places.cpp"
+  "${HOMETILES_REPO_ROOT}/src/ui/status/panel_messages.cpp"
+  "${HOMETILES_REPO_ROOT}/src/ui/status/message_settings.cpp"
+  "${HOMETILES_REPO_ROOT}/src/ui/status/message_banner.cpp"
+  "${HOMETILES_REPO_ROOT}/src/ui/timers/voice_timers.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/popups/popup_open.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/popups/sensor/sensor_popup.cpp"
   "${HOMETILES_REPO_ROOT}/src/ui/popups/weather/weather_popup.cpp"
@@ -214,6 +225,16 @@ add_library(hometiles_linux_core STATIC
   "${HOMETILES_REPO_ROOT}/src/types/weather/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/power_flow/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/buffer_tank/renderer.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/dual_graph/renderer.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/dual_graph/web_handler.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/dual_graph/web_html.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/dual_graph/web_scripts.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/dual_graph/web_styles.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/energy_chart/renderer.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/energy_chart/web_handler.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/energy_chart/web_html.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/energy_chart/web_scripts.cpp"
+  "${HOMETILES_REPO_ROOT}/src/types/energy_chart/web_styles.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/energy/renderer.cpp"
   "${HOMETILES_REPO_ROOT}/src/types/types_registry.cpp"
   "${HOMETILES_REPO_ROOT}/src/web/server/web_admin.cpp"
@@ -221,9 +242,12 @@ add_library(hometiles_linux_core STATIC
   "${HOMETILES_REPO_ROOT}/src/web/server/assets/web_admin_assets.cpp"
   "${HOMETILES_REPO_ROOT}/src/web/server/assets/web_admin_fonts.cpp"
   "${HOMETILES_REPO_ROOT}/src/web/server/auth/web_admin_auth.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_audio.cpp"
   "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_auth_handlers.cpp"
   "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_handler_utils.cpp"
   "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_handlers.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_notifications.cpp"
+  "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_screensaver.cpp"
   "${HOMETILES_REPO_ROOT}/src/web/server/handlers/web_admin_tiles.cpp"
   "${HOMETILES_REPO_ROOT}/src/web/server/render/tile_icon_colors_html.cpp"
   "${HOMETILES_REPO_ROOT}/src/web/server/render/web_admin_html.cpp"
